@@ -64,6 +64,7 @@ dsh plugin --profile web add dsh-pet-lite
 - **数据位置**：`$DSH_HOME/pet-lite/`，设置与已登记仓库都在这里。
 - **Electron 运行时**：优先复用宿主自带的 Electron（dsh-tauri 桌面端），没有时自动下载到 `$DSH_HOME/electron`；两者都拿不到才会在启用时报错，不再静默。
 - **Wayland**：桌宠窗口来自 Electron，不是 X11/Wayland 原生窗口，设置里的强制 XWayland 开关不适用。
+- **Linux/X11 交互**：Electron 的 `forward` 鼠标转发在 Linux 上不生效，指针命中判定由主进程每 60ms 轮询真实光标完成（进入宠物后的响应最多延迟约 60ms）；「不进任务栏」通过 X11 EWMH 的 `_NET_WM_STATE_SKIP_TASKBAR` 实现。
 
 ## 🛠️ 开发与贡献
 ```sh

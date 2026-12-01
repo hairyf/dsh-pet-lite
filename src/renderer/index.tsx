@@ -77,6 +77,8 @@ interface PetBridge {
   /** 拖拽/飞行开关：让主进程期间保持可交互。 */
   setDragging: (dragging: boolean) => void
   setInteractive: (interactive: boolean) => void
+  /** 上报宠物命中区（窗口内容区坐标，DIP）：Linux 的主进程轮询按它判定穿透。 */
+  setHitbox: (rect: { x: number, y: number, width: number, height: number } | null) => void
   /** 把宿主主界面带到前台（双击宠物；与菜单里的「显示主界面」同一语义）。 */
   showMain: (openUrl: string) => void
   /** 弹出右键菜单（显示主界面 / 关闭宠物）。 */
@@ -408,6 +410,37 @@ function App(): React.ReactElement | null {
     const size = windowSizeFor(width, height)
     window.petBridge?.setBounds(placed.x - petOffsetX, placed.y - petOffsetY, size.width, size.height)
   }, [width, height, petOffsetX, petOffsetY, hasStatus])
+
+  /**
+   * 上报宠物命中区（窗口内容区坐标，DIP）。
+   *
+   * Linux/X11 没有 `forward: true` 的鼠标转发：窗口穿透后渲染端收不到 pointermove，
+   * 命中判定不会触发，整条交互链路只能由主进程按真实光标独立判定。主进程不知道宠物
+   * 素材尺寸，因此这里把 `.dsh-pet__hitbox` 的实测矩形报上去 —— 两边用同一个命中区。
+   *
+   * 窗口移动不改变 DOM 在窗口内的位置，所以只有尺寸 / 素材变化需要重报；ResizeObserver
+   * 兜住素材自身尺寸变化（换宠物、视频加载出首帧）。
+   */
+  useEffect(() => {
+    const element = hitboxRef.current
+    if (!element) {
+      window.petBridge?.setHitbox(null)
+      return
+    }
+    const publish = (): void => {
+      const rect = element.getBoundingClientRect()
+      window.petBridge?.setHitbox({
+        x: rect.x,
+        y: rect.y,
+        width: rect.width,
+        height: rect.height,
+      })
+    }
+    publish()
+    const observer = new ResizeObserver(publish)
+    observer.observe(element)
+    return () => observer.disconnect()
+  }, [width, height, status, asset])
 
   const dragStateRef = useRef<DragState>({ active: false, dragging: false, sx: 0, sy: 0, petX: 0, petY: 0 })
   const dragTargetRef = useRef<DragTarget | null>(null)

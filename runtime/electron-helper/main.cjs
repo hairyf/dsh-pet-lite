@@ -4,8 +4,9 @@
  * 复刻 apps/desktop 的桌宠窗口语义（`src-tauri/src/desktop/pet.rs` 创建的 webview 窗口）：
  *
  *   - 透明、无边框、置顶（`screen-saver` 层）、不进任务栏、不可缩放、无阴影；
- *   - **整窗点击穿透**（`setIgnoreMouseEvents(true, { forward: true })`），渲染端在指针
- *     进入宠物身体命中区时经 IPC 翻转 —— 透明像素不挡下层应用；
+ *   - **整窗点击穿透**：Windows / macOS 用 `setIgnoreMouseEvents(true, { forward: true })`
+ *     让渲染端靠转发的 mousemove 做命中判定；Linux/X11 没有 forward 钩子，改由主进程
+ *     60ms 轮询真实光标独立判定（`pointer-target.cjs` + `x11-pointer.cjs`）；
  *   - 窗口 = 宠物包围盒 + 四周留白（气泡/菜单要地方），宠物移动时窗口逐帧跟随；
  *   - `autoplay-policy` 放开，让静音视频无需用户手势即可播放。
  *
@@ -15,9 +16,13 @@
  *   - 单窗口（上游是多宠物多窗口）。
  */
 
+const { Buffer } = require('node:buffer')
 const path = require('node:path')
 const process = require('node:process')
 const { app, BrowserWindow, ipcMain, Menu, screen, shell } = require('electron')
+const { POINTER_POLL_MS, decideWindowIgnore, normalizeHitbox, pointerZone } = require('./pointer-target.cjs')
+const { createLinuxPointer } = require('./x11-pointer.cjs')
+const { applySkipTaskbar } = require('./x11-taskbar.cjs')
 
 // 允许无用户手势直接播放（桌宠动画一加载就要动）。
 app.commandLine.appendSwitch('autoplay-policy', 'no-user-gesture-required')
@@ -48,11 +53,24 @@ const BUBBLE_HEADROOM = 120
 const ORIGIN = process.env.DSH_PET_LITE_ORIGIN || ''
 const CATALOG_URL = process.env.DSH_PET_LITE_CONFIG_URL || ''
 
+/**
+ * Linux 专用：X11 指针实时查询。
+ *
+ * `screen.getCursorScreenPoint()` 在 X11 上返回 Chromium 缓存的最后一次鼠标事件位置 ——
+ * 穿透窗收不到事件，它就冻结在旧坐标（issue #3 根因 2 的实测：Electron 44 经宿主包装后
+ * 恒定返回启动后第一次查询的位置）。兜底轮询必须直接问 X server；查询失败时 `get()`
+ * 返回 null，调用方回退原生 API。
+ */
+const linuxPointer = process.platform === 'linux' ? createLinuxPointer() : null
+
 /** 窗口是否处于「忽略鼠标」态（Electron 没有读取 API，自己镜像）。 */
 let ignoring = true
 
 /**
- * 指针是否停在宠物身体上（渲染端 `pet:set-interactive` 上报的最近一次命中判定）。
+ * 指针是否停在宠物身体上。
+ *
+ * Windows / macOS 来自渲染端 `pet:set-interactive` 上报的最近一次命中判定；Linux 来自
+ * 主进程光标轮询的最近一次分区结果（渲染端根本收不到 forward 事件）。
  *
  * 【为什么主进程要记住它】拖拽结束、右键菜单关闭这两处都要「把窗口交还给命中判定」。
  * 早期版本在这里无脑翻回穿透 —— 真人双击的两次点击之间手指是不动的，没有 `pointermove`
@@ -62,18 +80,107 @@ let ignoring = true
 let hovering = false
 
 /**
+ * 宠物命中区（窗口内容区坐标，DIP），由渲染端经 `pet:set-hitbox` 上报。
+ *
+ * 主进程不知道宠物素材尺寸（那是宿主设置里的 `pet_size` × 素材自带 size），无法自己
+ * 推导命中区，只能消费渲染端 `.dsh-pet__hitbox` 的实测矩形。单窗口，因此只有一份。
+ */
+let hitbox = null
+
+/** 光标停在窗口余量区且非 busy 的连续时长（ms）：到点恢复穿透。 */
+let offBodyMs = 0
+
+/** 右键菜单是否开着（原生菜单；开着时轮询保持可交互，别让父窗口中途穿透）。 */
+let menuOpen = false
+
+/** 当前是否在拖拽/飞行中（Linux 轮询在 busy 期间一律保持可交互）。 */
+let dragging = false
+
+/**
+ * 渲染端逐帧上报窗口位置与尺寸（宠物移动 = 窗口移动）的去重基准。
+ *
+ * 去重按「我们自己最后一次请求的矩形」而不是 `getContentBounds()`：后者的往返取整会让
+ * 去重永远不命中，把每一帧都变成强制重定位。
+ */
+const lastRequested = new Map()
+
+/**
  * 唯一设置点击穿透的入口。
  *
- * `forward: true` 让窗口在被忽略时仍收到 mousemove —— 渲染端正是靠它判定「指针进了
- * 宠物身体」。没有这个参数，整窗一旦穿透就再也没法翻转回来。
+ * Windows / macOS 上 `forward: true` 让窗口在被忽略时仍收到 mousemove —— 渲染端正是
+ * 靠它判定「指针进了宠物身体」。**Linux/X11 没有实现这个 forward 钩子**：整窗一旦穿透
+ * 就再也收不到鼠标事件，命中判定永远不会触发（issue #3 根因 1）。因此 Linux 不传
+ * `forward`，交互完全靠下面的光标轮询异步翻转。
  */
-function setWindowIgnore(target, value) {
+function setWindowIgnore(target, value, reassert = false) {
   if (target.isDestroyed())
     return
-  if (ignoring === value)
+  if (ignoring === value && !reassert)
     return
   ignoring = value
-  target.setIgnoreMouseEvents(value, { forward: true })
+  if (process.platform === 'linux')
+    target.setIgnoreMouseEvents(value)
+  else
+    target.setIgnoreMouseEvents(value, { forward: true })
+}
+
+/**
+ * 当前光标位置（DIP）。
+ *
+ * Linux 优先用 X11 QueryPointer 的实时值（物理像素 ÷ 缩放）；查询尚未就绪或失败才回退
+ * Electron 原生 API（Windows / macOS 一直是它）。
+ */
+function currentPointer(bounds) {
+  if (process.platform === 'linux') {
+    const raw = linuxPointer?.get()
+    if (raw) {
+      const display = screen.getDisplayMatching(bounds) || screen.getPrimaryDisplay()
+      const scale = Number(display?.scaleFactor) || 1
+      return scale === 1 ? raw : { x: Math.round(raw.x / scale), y: Math.round(raw.y / scale) }
+    }
+  }
+  return screen.getCursorScreenPoint()
+}
+
+/**
+ * Linux 的点击穿透兜底：60ms 轮询真实光标，独立判定并翻转窗口。
+ *
+ *
+ * 这是 issue #3 的核心修复：Linux/X11 的 forward 钩子不存在，渲染端永远收不到 pointermove，
+ * 没有这条通道窗口就永久停在穿透态。判定规则与命中区在 `pointer-target.cjs`；这里只负责
+ * 取光标、累计余量区停留时长、走唯一出口翻转。
+ */
+function startPointerFallback(target) {
+  const timer = setInterval(() => {
+    if (target.isDestroyed())
+      return
+    const box = normalizeHitbox(hitbox)
+    // 命中区上报前不判定：否则会把整窗（含透明留白）当宠物，吞掉下层应用的点击。
+    if (!box)
+      return
+    const bounds = target.getContentBounds()
+    if (bounds.width < 8 || bounds.height < 8)
+      return
+    const point = currentPointer(bounds)
+    const busy = dragging || menuOpen
+    const zone = pointerZone(bounds, point, box)
+    hovering = zone === 'body'
+    offBodyMs = !busy && zone === 'margin' ? offBodyMs + POINTER_POLL_MS : 0
+    const next = decideWindowIgnore(bounds, point, ignoring, busy, offBodyMs, box)
+    if (next === ignoring) {
+      // Linux/Electron 43：每次 setContentBounds 之后，frame-view 的 frame-hint pass 会把
+      // X11 输入区重置回整窗（Electron #54423 之前的已知问题）。镜像状态没变也要把
+      // 「穿透」重新落一次，否则宠物移动/改尺寸之后窗口会重新吞掉下层应用的点击。
+      if (next && process.platform === 'linux')
+        setWindowIgnore(target, true, true)
+      return
+    }
+    if (process.env.DSH_PET_LITE_TRACE_POINTER === '1')
+      process.stdout.write(`[pointer] ${zone} -> ${next ? 'ignore' : 'interactive'}\n`)
+    setWindowIgnore(target, next)
+  }, POINTER_POLL_MS)
+  timer.unref?.()
+  return () => clearInterval(timer)
 }
 
 /** 窗口尺寸：宠物本体 + 四周留白 + 上方气泡画布（按 size 百分比缩放）。 */
@@ -151,6 +258,19 @@ function createWindow() {
   // 屏蔽 Electron 默认右键菜单：菜单由渲染端自绘（与主界面一致）。
   created.webContents.on('context-menu', event => event.preventDefault())
 
+  // Linux 的命中判定兜底（Windows / macOS 仍走渲染端 forward 通道）。
+  const windowId = created.id
+  const stopPointerFallback = process.platform === 'linux' ? startPointerFallback(created) : null
+  created.on('closed', () => {
+    stopPointerFallback?.()
+    hitbox = null
+    offBodyMs = 0
+    hovering = false
+    dragging = false
+    menuOpen = false
+    lastRequested.delete(windowId)
+  })
+
   // 整窗点击穿透，从创建那一刻就生效。
   ignoring = false
   setWindowIgnore(created, true)
@@ -158,6 +278,9 @@ function createWindow() {
   // 可靠显示：只用 ready-to-show 在部分平台可能永远不触发，因此再补一条 did-finish-load
   // 兜底（上游 issue #55 的同类修复）。
   created.once('ready-to-show', () => created.show())
+  // 每次真正显示后都重申「不进任务栏」：Linux 上 Electron 的 skipTaskbar 不生效，
+  // 由 keepOffTaskbar 改走 X11 EWMH（见该函数注释）。
+  created.on('show', () => keepOffTaskbar(created))
   created.webContents.once('did-finish-load', () => {
     setTimeout(() => {
       if (!created.isDestroyed() && !created.isVisible())
@@ -197,14 +320,6 @@ function loaded(target) {
 
 // --- IPC ---------------------------------------------------------------
 
-/**
- * 渲染端逐帧上报窗口位置与尺寸（宠物移动 = 窗口移动）。
- *
- * 去重按「我们自己最后一次请求的矩形」而不是 `getContentBounds()`：后者的往返取整会让
- * 去重永远不命中，把每一帧都变成强制重定位。
- */
-const lastRequested = new Map()
-
 ipcMain.on('pet:set-bounds', (event, bounds) => {
   const target = BrowserWindow.fromWebContents(event.sender)
   if (!target || target.isDestroyed())
@@ -234,14 +349,87 @@ ipcMain.on('pet:set-bounds', (event, bounds) => {
     process.stdout.write(`[bounds] ${key}\n`)
 })
 
-/** 渲染端在指针进/出宠物命中区时翻转可交互性。 */
+/**
+ * 渲染端上报宠物命中区（窗口内容区坐标，DIP）。
+ *
+ * Linux 的轮询判定要用它；Windows / macOS 仍由渲染端自己的 pointermove 判定（forward 通道），
+ * 这里只存值，不影响原有链路。
+ */
+ipcMain.on('pet:set-hitbox', (event, rect) => {
+  const target = BrowserWindow.fromWebContents(event.sender)
+  if (!target || target.isDestroyed())
+    return
+  hitbox = normalizeHitbox(rect)
+  offBodyMs = 0
+  // 诊断出口：Linux 上复现「命中区与光标对不上」时，看这一行和 [pointer] 轨迹。
+  if (process.env.DSH_PET_LITE_TRACE_POINTER === '1' && hitbox)
+    process.stdout.write(`[hitbox] ${hitbox.x},${hitbox.y},${hitbox.width},${hitbox.height}\n`)
+})
+
+/**
+ * 渲染端在指针进/出宠物命中区时翻转可交互性。
+ *
+ * Linux 上这条消息不可信：窗口穿透时渲染端收不到 forward 的 pointermove，等它上报
+ * 就已经太晚；而且轮询与它同时翻转会互相打架。Linux 一律由主进程轮询判定。
+ */
 ipcMain.on('pet:set-interactive', (event, interactive) => {
+  if (process.platform === 'linux')
+    return
   hovering = Boolean(interactive)
   const target = BrowserWindow.fromWebContents(event.sender)
   if (!target || target.isDestroyed())
     return
   setWindowIgnore(target, !hovering)
 })
+
+// --- 任务栏 ------------------------------------------------------------
+
+/**
+ * 读取原生窗口句柄里的 X11 XID；非 Linux、取不到或尚未映射时返回 0。
+ *
+ * X11 的 XID 是 32 位且远大于 0x100000；小序号说明句柄还没分配好（窗口尚未映射）。
+ */
+function windowXid(target) {
+  if (process.platform !== 'linux' || !target || target.isDestroyed())
+    return 0
+  try {
+    const handle = target.getNativeWindowHandle()
+    if (!Buffer.isBuffer(handle) || handle.length < 4)
+      return 0
+    const xid = handle.readUInt32LE(0)
+    return xid >= 0x100000 ? xid : 0
+  }
+  catch {
+    return 0
+  }
+}
+
+/** Linux：把窗口从任务栏摘掉（Electron 的 skipTaskbar 在 Linux 上不生效）。 */
+function reassertTaskbarX11(target) {
+  const xid = windowXid(target)
+  if (!xid)
+    return
+  void applySkipTaskbar({ xid })
+}
+
+/**
+ * 把窗口从任务栏摘掉。
+ *
+ * Windows / macOS 上 Electron 原生 `setSkipTaskbar(true)` 就够；Linux 上它不生效，
+ * 必须走 X11 EWMH。show 之后窗口管理器可能异步重写状态（issue #3 根因 3 的实测：
+ * `_NET_WM_STATE` 只留下 ABOVE，SKIP_TASKBAR 没落上），因此 0ms（让出当前 tick）与
+ * 100ms（等窗口真正映射、WM 接管后）各补一次；失败静默，不影响桌宠本体。
+ */
+function keepOffTaskbar(target) {
+  if (!target || target.isDestroyed())
+    return
+  target.setSkipTaskbar(true)
+  if (process.platform !== 'linux')
+    return
+  reassertTaskbarX11(target)
+  setTimeout(reassertTaskbarX11, 0, target)
+  setTimeout(reassertTaskbarX11, 100, target)
+}
 
 // --- 唤起宿主 ----------------------------------------------------------
 
@@ -297,6 +485,7 @@ ipcMain.on('pet:show-menu', (event, payload) => {
   if (!target || target.isDestroyed())
     return
   // 菜单是窗口内交互：弹出期间保持可交互，否则点不到菜单项。
+  menuOpen = true
   setWindowIgnore(target, false)
   const openUrl = typeof payload?.openUrl === 'string' && payload.openUrl ? payload.openUrl : ''
   const template = []
@@ -321,6 +510,7 @@ ipcMain.on('pet:show-menu', (event, payload) => {
     // 关闭（点外部 / Esc）后交还命中判定，下一次 pointermove 会重新算可交互性。
     // 拖拽中不翻穿透（`dragging` 由下面的 pet:set-dragging 维护）。
     callback: () => {
+      menuOpen = false
       if (!target.isDestroyed() && !isDragging())
         setWindowIgnore(target, !hovering)
     },
@@ -335,11 +525,10 @@ ipcMain.on('pet:show-menu', (event, payload) => {
 // 表现就是「拖不出这一小片」「松手也停不下来」。
 //
 // dsh-pet 的对策是渲染端上报 `inputBusy`，并在主进程侧另有 60ms 光标轮询兜底
-// （`pointer-target.js` 的 `decideWindowIgnore`）。这里做同一件事：
+// （`pointer-target.cjs` 的 `decideWindowIgnore`）。这里做同一件事：
 // 渲染端拖拽/飞行期间上报 `pet:set-dragging`，主进程据此**暂停**命中判定。
-let dragging = false
 
-/** 当前是否在拖拽/飞行中（菜单回调要读它，但它在文件后半段才声明）。 */
+/** 当前是否在拖拽/飞行中（菜单回调也要读它）。 */
 function isDragging() {
   return dragging
 }
@@ -408,6 +597,8 @@ ipcMain.on('pet:open-external', (_event, url) => {
 // --- app lifecycle -----------------------------------------------------
 
 app.whenReady().then(() => {
+  // X11 光标查询连接在窗口之前起跑：建窗后第一拍就能拿到真实坐标。
+  linuxPointer?.start()
   createWindow()
   app.on('activate', () => {
     if (BrowserWindow.getAllWindows().length === 0)
@@ -417,3 +608,6 @@ app.whenReady().then(() => {
 
 // 桌宠窗口关了就是用户不要了：helper 退出，宿主重启目录里不再有孤儿进程。
 app.on('window-all-closed', () => app.quit())
+
+// 退出时关掉 X11 指针连接（轮询连接本身已 unref，这里只是不留悬空 socket）。
+app.on('before-quit', () => linuxPointer?.stop())
