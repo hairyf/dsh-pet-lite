@@ -112,10 +112,10 @@ const lastRequested = new Map()
  * 就再也收不到鼠标事件，命中判定永远不会触发（issue #3 根因 1）。因此 Linux 不传
  * `forward`，交互完全靠下面的光标轮询异步翻转。
  */
-function setWindowIgnore(target, value) {
+function setWindowIgnore(target, value, reassert = false) {
   if (target.isDestroyed())
     return
-  if (ignoring === value)
+  if (ignoring === value && !reassert)
     return
   ignoring = value
   if (process.platform === 'linux')
@@ -145,6 +145,7 @@ function currentPointer(bounds) {
 /**
  * Linux 的点击穿透兜底：60ms 轮询真实光标，独立判定并翻转窗口。
  *
+ *
  * 这是 issue #3 的核心修复：Linux/X11 的 forward 钩子不存在，渲染端永远收不到 pointermove，
  * 没有这条通道窗口就永久停在穿透态。判定规则与命中区在 `pointer-target.cjs`；这里只负责
  * 取光标、累计余量区停留时长、走唯一出口翻转。
@@ -166,8 +167,14 @@ function startPointerFallback(target) {
     hovering = zone === 'body'
     offBodyMs = !busy && zone === 'margin' ? offBodyMs + POINTER_POLL_MS : 0
     const next = decideWindowIgnore(bounds, point, ignoring, busy, offBodyMs, box)
-    if (next === ignoring)
+    if (next === ignoring) {
+      // Linux/Electron 43：每次 setContentBounds 之后，frame-view 的 frame-hint pass 会把
+      // X11 输入区重置回整窗（Electron #54423 之前的已知问题）。镜像状态没变也要把
+      // 「穿透」重新落一次，否则宠物移动/改尺寸之后窗口会重新吞掉下层应用的点击。
+      if (next && process.platform === 'linux')
+        setWindowIgnore(target, true, true)
       return
+    }
     if (process.env.DSH_PET_LITE_TRACE_POINTER === '1')
       process.stdout.write(`[pointer] ${zone} -> ${next ? 'ignore' : 'interactive'}\n`)
     setWindowIgnore(target, next)

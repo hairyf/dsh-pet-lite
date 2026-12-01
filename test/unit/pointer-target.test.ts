@@ -196,6 +196,11 @@ describe('源码守卫 —— main.cjs / preload / 渲染端的兜底装配必�
     expect(main).toMatch(/setIgnoreMouseEvents\(value, \{ forward: true \}\)/)
   })
 
+  it('linux 穿透态在镜像不变时也会重新落一次（Electron 43 的 X11 输入区重置）', () => {
+    expect(main).toMatch(/function setWindowIgnore\(target, value, reassert = false\)/)
+    expect(main).toMatch(/setWindowIgnore\(target, true, true\)/)
+  })
+
   it('窗口关闭时停掉轮询并清掉命中区/租约状态', () => {
     expect(main).toMatch(/stopPointerFallback\?\.\(\)/)
     expect(main).toMatch(/hitbox = null/)
