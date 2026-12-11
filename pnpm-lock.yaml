@@ -215,8 +215,8 @@ catalogs:
       specifier: ^0.2.2
       version: 0.2.2
     dsh-taiwind:
-      specifier: ^0.3.8
-      version: 0.3.8
+      specifier: ^0.3.9
+      version: 0.3.9
     h3:
       specifier: ^2.0.8
       version: 2.0.8
@@ -239,7 +239,7 @@ importers:
         version: 0.2.5(change-case@5.4.4)(react@19.3.1)
       dsh-taiwind:
         specifier: catalog:utils
-        version: 0.3.8
+        version: 0.3.9
       dsh-tauri:
         specifier: 'catalog:'
         version: 0.6.7
@@ -2598,8 +2598,8 @@ packages:
     peerDependencies:
       react: ^19.0.0
 
-  dsh-taiwind@0.3.8:
-    resolution: {integrity: sha512-ULLI6GLt+PRB8V/Er/zXtI3+auxkc/8A+7oe2+DTBFwyAEQr3sp2ZUs0gMXBjhFWObpKly0iKr9lX6HarJmhnQ==}
+  dsh-taiwind@0.3.9:
+    resolution: {integrity: sha512-TiXStwK55zlFkoNbG8TBrhfmrC4cKzJFJ+fnOpAVelWgOYdf7pVTNHrS+dODFvx+BK5AfdwBwbT0aWLUs5BOYg==}
     engines: {dsh: '>=0.2.3-alpha.3', node: '>=22.18.0'}
 
   dsh-tauri-ui@0.6.7:
@@ -2611,6 +2611,7 @@ packages:
   dts-resolver@3.0.0:
     resolution: {integrity: sha512-1T1f+z+4tl9XD+m+0HBgWoL/nm0bOIffyWaUuUSBlFg/86IWvfx+wjNaO/ybU0AJzG9/Mi5hBUgGV6zCmWEN7Q==}
     engines: {node: ^22.18.0 || >=24.0.0}
+    deprecated: 'Deprecated: oxc-resolver now has a built-in .d.ts resolver. Use ResolverFactory#resolveDtsSync from oxc-resolver >= 11.25.0 instead. See https://github.com/sxzz/dts-resolver#migration'
     peerDependencies:
       oxc-resolver: '>=11.0.0'
     peerDependenciesMeta:
@@ -6137,7 +6138,7 @@ snapshots:
       - sortablejs
       - universal-cookie
 
-  dsh-taiwind@0.3.8:
+  dsh-taiwind@0.3.9:
     dependencies:
       '@tailwindcss/oxide': 4.3.3
       postcss: 8.5.20

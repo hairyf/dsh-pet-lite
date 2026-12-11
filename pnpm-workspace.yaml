@@ -96,5 +96,5 @@ catalogs:
     '@types/node': ^26.1.1
   utils:
     dsh-h3: ^0.2.2
-    dsh-taiwind: ^0.3.8
+    dsh-taiwind: ^0.3.9
     h3: ^2.0.8
