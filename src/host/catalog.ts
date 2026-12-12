@@ -1,7 +1,7 @@
 import type { PetAsset, PresetPetItem } from '../shared/types'
-import { existsSync, readFileSync } from 'node:fs'
-import { dirname, join } from 'node:path'
-import { fileURLToPath } from 'node:url'
+import { readFileSync } from 'node:fs'
+import { join } from 'node:path'
+import { resolvePackageRoot } from './package-root'
 import { readRemotePets, writeRemotePets } from './store'
 
 /**
@@ -35,19 +35,6 @@ function readBuiltIn(): RawPreset[] {
     pets?: { 'built-in'?: RawPreset[] }
   }
   return raw.pets?.['built-in'] ?? []
-}
-
-/** 包根：从本模块位置向上找到含 `package.json` 的目录。 */
-function resolvePackageRoot(): string {
-  let directory = dirname(fileURLToPath(import.meta.url))
-  for (;;) {
-    if (existsSync(join(directory, 'package.json')))
-      return directory
-    const parent = dirname(directory)
-    if (parent === directory)
-      return directory
-    directory = parent
-  }
 }
 
 /** 预设 id 是否安全（直接进入持久化与路由参数，只允许 ASCII 字母数字与 `-`/`_`）。 */

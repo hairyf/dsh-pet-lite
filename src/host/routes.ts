@@ -11,6 +11,8 @@ import {
   SETTINGS_PATH,
   SETTINGS_STREAM_PATH,
   SSE_KEEPALIVE_MS,
+  WINDOW_HTML_PATH,
+  WINDOW_SCRIPT_PATH,
 } from '../shared/constants'
 import { fullCatalog, presetAsset, registerRemotePet, replaceRemotePet, unregisterRemotePet } from './catalog'
 import { findPetDirectory, listPets, parseQualifiedId, petsDir, readSpritesheet, safeRelativePath } from './pet-fs'
@@ -32,6 +34,8 @@ import { snapshot, update } from './store'
 export interface RouteContext {
   desktopSupported: boolean
   desktopOpen: boolean
+  /** 桌宠窗口静态资源目录（`runtime/electron-helper/renderer`）。 */
+  rendererDir: string
   /** 打开 / 关闭独立桌宠窗口。 */
   setDesktop: (open: boolean) => Promise<void>
   /** 当前服务的 origin（`http://127.0.0.1:<port>`），用于拼本机文件 URL。 */
@@ -303,7 +307,53 @@ const fileRoute: Route = {
 }
 
 /**
- * GET /config?id= — 预设的原始配置文件代理（`file://` 页面避免 CORS）。
+ * GET /window/ — 桌宠窗口页面。
+ *
+ * 由宿主 origin 提供（而不是 `file://`）：DSH 0.3 的 HTTP 入口先做 Host / Origin 栅栏，
+ * 空 origin 的页面请求会被判 403。页面与业务路由同源后，窗口的 `fetch` / `EventSource`
+ * 既过栅栏，也能带上能力令牌 Cookie。鉴权在路由注册处完成（见 `windowAuthPolicy`）。
+ */
+const windowHtmlRoute: Route = {
+  method: 'GET',
+  path: `${ROUTE_PREFIX}${WINDOW_HTML_PATH}`,
+  handle(_req, res, _url, ctx) {
+    sendWindowAsset(res, ctx, 'index.html', 'text/html; charset=utf-8')
+  },
+}
+
+/** GET /window/renderer.js — 窗口页面的脚本（页面里以 `./renderer.js` 引用）。 */
+const windowScriptRoute: Route = {
+  method: 'GET',
+  path: `${ROUTE_PREFIX}${WINDOW_SCRIPT_PATH}`,
+  handle(_req, res, _url, ctx) {
+    sendWindowAsset(res, ctx, 'renderer.js', 'text/javascript; charset=utf-8')
+  },
+}
+
+/**
+ * 读取并下发一份窗口静态资源。
+ *
+ * 只服务固定的两个文件名（不拼接请求路径），因此不存在目录穿越；缺文件时明确回 500，
+ * 让「安装包漏带 runtime/electron-helper/renderer」这类问题在窗口上直接可见。
+ */
+function sendWindowAsset(res: ServerResponse, ctx: RouteContext, file: 'index.html' | 'renderer.js', contentType: string): void {
+  const target = join(ctx.rendererDir, file)
+  if (!existsSync(target)) {
+    sendText(res, 500, `PET_WINDOW_ASSET_MISSING: ${file}`)
+    return
+  }
+  const bytes = readFileSync(target)
+  res.writeHead(200, {
+    'content-type': contentType,
+    'content-length': bytes.length,
+    'cache-control': 'no-store',
+    'x-content-type-options': 'nosniff',
+  })
+  res.end(bytes)
+}
+
+/**
+ * GET /config?id= — 预设的原始配置文件代理（把远端配置转成本机同源响应，避免客户端跨域）。
  *
  * 只代理**清单里出现过的** config 地址，避免变成任意 URL 代理。
  */
@@ -639,6 +689,8 @@ export const routes: readonly Route[] = [
   settingsStreamRoute,
   catalogRoute,
   patchRoute,
+  windowHtmlRoute,
+  windowScriptRoute,
   assetRoute,
   fileRoute,
   configRoute,

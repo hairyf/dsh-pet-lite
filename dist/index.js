@@ -10,6 +10,7 @@ import { Buffer } from "node:buffer";
 import { homedir } from "node:os";
 import { readFile } from "node:fs/promises";
 import { unzipSync } from "fflate";
+import { randomBytes, timingSafeEqual } from "node:crypto";
 //#region src/host/electron-runtime.ts
 /**
 * host/electron-runtime.ts — Electron 可执行文件解析与桌宠进程守护。
@@ -357,6 +358,25 @@ const DESKTOP_OPEN_URL = "dsh://open";
 const SETTINGS_PATH = "/settings";
 /** 预设 / Chat / Codex 三份清单。 */
 const CATALOG_PATH = "/catalog";
+/**
+* 桌宠窗口页面（宿主 origin 下加载）。
+*
+* 【为什么由宿主提供】窗口页面与业务路由必须同源：DSH 0.3 的 HTTP 入口先做
+* Host / Origin 栅栏，`file://` 页面发出的 `Origin: null` 会被直接判 403；
+* 同源页面既过栅栏，也自然带上窗口能力令牌的 Cookie（见 `WINDOW_TOKEN_COOKIE`）。
+*/
+const WINDOW_HTML_PATH = "/window/";
+/**
+* 桌宠窗口的渲染脚本。
+*
+* 页面里以 `./renderer.js` 引用；`WINDOW_HTML_PATH` 以 `/` 结尾，相对路径因此解析到
+* 同一前缀下，不需要改渲染端的任何 URL。
+*/
+const WINDOW_SCRIPT_PATH = "/window/renderer.js";
+/** 桌宠窗口能力令牌：Electron 主进程写入 Cookie，宿主据此放行窗口请求。 */
+const WINDOW_TOKEN_COOKIE = "dsh-pet-lite-token";
+/** 窗口能力令牌的请求头（诊断 / 测试用；浏览器窗口走 Cookie）。 */
+const WINDOW_TOKEN_HEADER = "x-dsh-pet-lite-token";
 /** SSE 心跳注释帧间隔（毫秒）。 */
 const SSE_KEEPALIVE_MS = 15e3;
 /**
@@ -369,6 +389,24 @@ const SSE_KEEPALIVE_MS = 15e3;
 * 混进设置帧会让那份契约漂移。
 */
 const SETTINGS_STREAM_PATH = "/settings/stream";
+//#endregion
+//#region src/host/package-root.ts
+/**
+* 包根：从本模块位置向上找到含 `package.json` 的目录。
+*
+* 不能只靠 `import.meta.dirname` 的上一级：`dist/index.js` 的上一级是包根，而
+* `src/host/package-root.ts` 的上一级是 `src/`。以 `package.json` 为锚点，构建产物与
+* 源码直跑两种布局都成立。
+*/
+function resolvePackageRoot() {
+	let directory = dirname(fileURLToPath(import.meta.url));
+	for (;;) {
+		if (existsSync(join(directory, "package.json"))) return directory;
+		const parent = dirname(directory);
+		if (parent === directory) return directory;
+		directory = parent;
+	}
+}
 //#endregion
 //#region src/host/store.ts
 /** `$DSH_HOME`（默认 `~/.dsh`），与 DSH 其余工具链一致。 */
@@ -510,16 +548,6 @@ const BUILT_IN = readBuiltIn();
 function readBuiltIn() {
 	const packageRoot = resolvePackageRoot();
 	return JSON.parse(readFileSync(join(packageRoot, "dist", "presets.json"), "utf8")).pets?.["built-in"] ?? [];
-}
-/** 包根：从本模块位置向上找到含 `package.json` 的目录。 */
-function resolvePackageRoot() {
-	let directory = dirname(fileURLToPath(import.meta.url));
-	for (;;) {
-		if (existsSync(join(directory, "package.json"))) return directory;
-		const parent = dirname(directory);
-		if (parent === directory) return directory;
-		directory = parent;
-	}
 }
 function toItem(spec, remote) {
 	return {
@@ -2132,6 +2160,161 @@ async function syncDesktop(ctx, shouldOpen) {
 	if (shouldOpen === ctx.desktopOpen) return;
 	await ctx.setDesktop(shouldOpen);
 }
+/**
+* GET /asset?id= — 宠物渲染参数（对应 Rust `get_pet_asset`）。
+*
+* - 预设（无 `:`）：直连远端，`config` / `uri` 原样返回；
+* - 本地来源限定 id（`chat:` / `codex:`）：读盘。codex 返回图集 data URL；dsh 返回
+*   配置对象 + 指回本机 `/file` 的素材模板（组件按 `uri/<name>.<ext>` 拼地址）。
+*/
+const assetRoute = {
+	method: "GET",
+	path: `${ROUTE_PREFIX}/asset`,
+	async handle(_req, res, url, ctx) {
+		const id = (url.searchParams.get("id") ?? "").trim();
+		if (!id) {
+			sendText(res, 400, "PET_ID_INVALID: id is required");
+			return;
+		}
+		const preset = fullCatalog().find((entry) => entry.id === id);
+		if (preset) {
+			sendJson(res, 200, presetAsset(preset));
+			return;
+		}
+		let qualified;
+		try {
+			qualified = parseQualifiedId(id);
+		} catch {
+			sendText(res, 404, `PET_NOT_FOUND: ${id}`);
+			return;
+		}
+		const found = findPetDirectory(petsDir(qualified.source), qualified.manifestId);
+		if (!found) {
+			sendText(res, 404, `PET_NOT_FOUND: ${id}`);
+			return;
+		}
+		try {
+			if (found.manifest.kind === "dsh") {
+				const configPath = safeRelativePath(found.manifest.configPath ?? "config.jsonc");
+				const ext = found.manifest.ext ?? {
+					default: "webm",
+					mac: "mov"
+				};
+				const uriPath = safeRelativePath(found.manifest.uriPath ?? "webm");
+				sendJson(res, 200, {
+					kind: "dsh",
+					id,
+					config: readFileSync(join(found.directory, configPath), "utf8"),
+					uri: { default: `${ctx.origin}${ROUTE_PREFIX}/file?id=${encodeURIComponent(id)}&path=${encodeURIComponent(uriPath)}/{name}.{ext}` },
+					ext,
+					size: found.manifest.size
+				});
+				return;
+			}
+			const { url: spritesheet, grid } = await readSpritesheet(found.directory, found.manifest.spritesheetPath ?? "", found.manifest.spriteVersionNumber);
+			sendJson(res, 200, {
+				kind: "codex",
+				id,
+				spritesheet,
+				sprite_version_number: found.manifest.spriteVersionNumber === 1 ? 1 : grid.version,
+				columns: grid.columns,
+				rows: grid.rows
+			});
+		} catch (error) {
+			sendText(res, 422, `PET_ASSET_INVALID: ${error instanceof Error ? error.message : String(error)}`);
+		}
+	}
+};
+/**
+* GET /file?id=&path= — 提供本地宠物的素材文件（dsh 逐动作视频）。
+*
+* 只允许在**该宠物自己的目录**内取文件（`safeRelativePath` + 前缀校验），绝不做任意
+* 文件服务。`path` 是相对素材根（`uriPath`）的路径。
+*/
+const fileRoute = {
+	method: "GET",
+	path: `${ROUTE_PREFIX}/file`,
+	handle(_req, res, url) {
+		const id = (url.searchParams.get("id") ?? "").trim();
+		const relative = url.searchParams.get("path") ?? "";
+		let qualified;
+		try {
+			qualified = parseQualifiedId(id);
+		} catch {
+			sendText(res, 400, "PET_ID_INVALID: source-qualified id is required");
+			return;
+		}
+		const found = findPetDirectory(petsDir(qualified.source), qualified.manifestId);
+		if (!found) {
+			sendText(res, 404, `PET_NOT_FOUND: ${id}`);
+			return;
+		}
+		let target;
+		try {
+			target = join(found.directory, safeRelativePath(relative));
+		} catch {
+			sendText(res, 400, "PET_PATH_INVALID: invalid asset path");
+			return;
+		}
+		const base = found.directory;
+		if (!target.startsWith(base) || !existsSync(target) || !statSync(target).isFile()) {
+			sendText(res, 404, "PET_ASSET_NOT_FOUND");
+			return;
+		}
+		const extension = target.slice(target.lastIndexOf(".")).toLowerCase();
+		const contentType = extension === ".webm" ? "video/webm" : extension === ".mov" ? "video/quicktime" : extension === ".mp4" ? "video/mp4" : extension === ".png" ? "image/png" : "application/octet-stream";
+		const bytes = readFileSync(target);
+		res.writeHead(200, {
+			"content-type": contentType,
+			"content-length": bytes.length,
+			"cache-control": "public, max-age=3600"
+		});
+		res.end(bytes);
+	}
+};
+/**
+* GET /window/ — 桌宠窗口页面。
+*
+* 由宿主 origin 提供（而不是 `file://`）：DSH 0.3 的 HTTP 入口先做 Host / Origin 栅栏，
+* 空 origin 的页面请求会被判 403。页面与业务路由同源后，窗口的 `fetch` / `EventSource`
+* 既过栅栏，也能带上能力令牌 Cookie。鉴权在路由注册处完成（见 `windowAuthPolicy`）。
+*/
+const windowHtmlRoute = {
+	method: "GET",
+	path: `${ROUTE_PREFIX}${WINDOW_HTML_PATH}`,
+	handle(_req, res, _url, ctx) {
+		sendWindowAsset(res, ctx, "index.html", "text/html; charset=utf-8");
+	}
+};
+/** GET /window/renderer.js — 窗口页面的脚本（页面里以 `./renderer.js` 引用）。 */
+const windowScriptRoute = {
+	method: "GET",
+	path: `${ROUTE_PREFIX}${WINDOW_SCRIPT_PATH}`,
+	handle(_req, res, _url, ctx) {
+		sendWindowAsset(res, ctx, "renderer.js", "text/javascript; charset=utf-8");
+	}
+};
+/**
+* 读取并下发一份窗口静态资源。
+*
+* 只服务固定的两个文件名（不拼接请求路径），因此不存在目录穿越；缺文件时明确回 500，
+* 让「安装包漏带 runtime/electron-helper/renderer」这类问题在窗口上直接可见。
+*/
+function sendWindowAsset(res, ctx, file, contentType) {
+	const target = join(ctx.rendererDir, file);
+	if (!existsSync(target)) {
+		sendText(res, 500, `PET_WINDOW_ASSET_MISSING: ${file}`);
+		return;
+	}
+	const bytes = readFileSync(target);
+	res.writeHead(200, {
+		"content-type": contentType,
+		"content-length": bytes.length,
+		"cache-control": "no-store",
+		"x-content-type-options": "nosniff"
+	});
+	res.end(bytes);
+}
 const routes = [
 	settingsRoute,
 	{
@@ -2183,105 +2366,10 @@ const routes = [
 	},
 	catalogRoute,
 	patchRoute,
-	{
-		method: "GET",
-		path: `${ROUTE_PREFIX}/asset`,
-		async handle(_req, res, url, ctx) {
-			const id = (url.searchParams.get("id") ?? "").trim();
-			if (!id) {
-				sendText(res, 400, "PET_ID_INVALID: id is required");
-				return;
-			}
-			const preset = fullCatalog().find((entry) => entry.id === id);
-			if (preset) {
-				sendJson(res, 200, presetAsset(preset));
-				return;
-			}
-			let qualified;
-			try {
-				qualified = parseQualifiedId(id);
-			} catch {
-				sendText(res, 404, `PET_NOT_FOUND: ${id}`);
-				return;
-			}
-			const found = findPetDirectory(petsDir(qualified.source), qualified.manifestId);
-			if (!found) {
-				sendText(res, 404, `PET_NOT_FOUND: ${id}`);
-				return;
-			}
-			try {
-				if (found.manifest.kind === "dsh") {
-					const configPath = safeRelativePath(found.manifest.configPath ?? "config.jsonc");
-					const ext = found.manifest.ext ?? {
-						default: "webm",
-						mac: "mov"
-					};
-					const uriPath = safeRelativePath(found.manifest.uriPath ?? "webm");
-					sendJson(res, 200, {
-						kind: "dsh",
-						id,
-						config: readFileSync(join(found.directory, configPath), "utf8"),
-						uri: { default: `${ctx.origin}${ROUTE_PREFIX}/file?id=${encodeURIComponent(id)}&path=${encodeURIComponent(uriPath)}/{name}.{ext}` },
-						ext,
-						size: found.manifest.size
-					});
-					return;
-				}
-				const { url: spritesheet, grid } = await readSpritesheet(found.directory, found.manifest.spritesheetPath ?? "", found.manifest.spriteVersionNumber);
-				sendJson(res, 200, {
-					kind: "codex",
-					id,
-					spritesheet,
-					sprite_version_number: found.manifest.spriteVersionNumber === 1 ? 1 : grid.version,
-					columns: grid.columns,
-					rows: grid.rows
-				});
-			} catch (error) {
-				sendText(res, 422, `PET_ASSET_INVALID: ${error instanceof Error ? error.message : String(error)}`);
-			}
-		}
-	},
-	{
-		method: "GET",
-		path: `${ROUTE_PREFIX}/file`,
-		handle(_req, res, url) {
-			const id = (url.searchParams.get("id") ?? "").trim();
-			const relative = url.searchParams.get("path") ?? "";
-			let qualified;
-			try {
-				qualified = parseQualifiedId(id);
-			} catch {
-				sendText(res, 400, "PET_ID_INVALID: source-qualified id is required");
-				return;
-			}
-			const found = findPetDirectory(petsDir(qualified.source), qualified.manifestId);
-			if (!found) {
-				sendText(res, 404, `PET_NOT_FOUND: ${id}`);
-				return;
-			}
-			let target;
-			try {
-				target = join(found.directory, safeRelativePath(relative));
-			} catch {
-				sendText(res, 400, "PET_PATH_INVALID: invalid asset path");
-				return;
-			}
-			const base = found.directory;
-			if (!target.startsWith(base) || !existsSync(target) || !statSync(target).isFile()) {
-				sendText(res, 404, "PET_ASSET_NOT_FOUND");
-				return;
-			}
-			const extension = target.slice(target.lastIndexOf(".")).toLowerCase();
-			const contentType = extension === ".webm" ? "video/webm" : extension === ".mov" ? "video/quicktime" : extension === ".mp4" ? "video/mp4" : extension === ".png" ? "image/png" : "application/octet-stream";
-			const bytes = readFileSync(target);
-			res.writeHead(200, {
-				"content-type": contentType,
-				"content-length": bytes.length,
-				"cache-control": "public, max-age=3600"
-			});
-			res.end(bytes);
-		}
-	},
+	windowHtmlRoute,
+	windowScriptRoute,
+	assetRoute,
+	fileRoute,
 	{
 		method: "GET",
 		path: `${ROUTE_PREFIX}/config`,
@@ -2501,6 +2589,69 @@ function notFound(res, pathname) {
 	sendText(res, 404, `PET_NOT_FOUND: ${pathname}`);
 }
 //#endregion
+//#region src/host/window.ts
+const WINDOW_RENDERER_DIR = join(resolvePackageRoot(), "runtime", "electron-helper", "renderer");
+/** 桌宠窗口静态资源目录（`index.html` / `renderer.js`）。 */
+function windowRendererDir() {
+	return WINDOW_RENDERER_DIR;
+}
+/** 生成一枚窗口能力令牌（32 字节随机数的 base64url 文本）。 */
+function createWindowToken() {
+	return randomBytes(32).toString("base64url");
+}
+/**
+* 某个监听端口对应的窗口令牌 Cookie 名。
+*
+* Cookie 只按主机名共享、不区分端口：同时跑两个宿主（桌面端 + `dsh web`）时，
+* 同名 Cookie 会互相覆盖，先开的那扇窗立刻变成 401。把端口写进名字即可让两个实例
+* 各持各的令牌，同时保留同一份 Path（`/dsh-pet-lite`）。
+*/
+function windowTokenCookie(port) {
+	return `${WINDOW_TOKEN_COOKIE}-${port ?? 0}`;
+}
+function headerValue(headers, name) {
+	if (headers instanceof Headers) return headers.get(name) ?? void 0;
+	const value = headers[name];
+	return typeof value === "string" ? value : void 0;
+}
+function cookieValue(header, name) {
+	if (!header) return void 0;
+	for (const part of header.split(";")) {
+		const separator = part.indexOf("=");
+		if (separator < 0) continue;
+		if (part.slice(0, separator).trim() !== name) continue;
+		const value = part.slice(separator + 1).trim();
+		try {
+			return decodeURIComponent(value);
+		} catch {
+			return;
+		}
+	}
+}
+function equals(presented, token) {
+	const left = Buffer.from(presented);
+	const right = Buffer.from(token);
+	return left.length === right.length && timingSafeEqual(left, right);
+}
+/**
+* 请求是否持有当前这枚窗口令牌。
+*
+* Cookie 是正常路径；请求头只给诊断与测试使用（浏览器页面不能伪造，也不该依赖它）。
+*/
+function isWindowAuthorized(headers, token, cookieName = WINDOW_TOKEN_COOKIE) {
+	if (!token) return false;
+	return [headerValue(headers, WINDOW_TOKEN_HEADER), cookieValue(headerValue(headers, "cookie"), cookieName)].some((value) => value !== void 0 && equals(value, token));
+}
+/**
+* 窗口请求的路由鉴权策略。
+*
+* 持令牌 → `anonymous`（由本插件自己完成能力校验，不再要求 DSH Peer）；
+* 未持令牌 → `required`（应用内设置页等正常 DSH 客户端继续走宿主 Cookie）。
+*/
+function windowAuthPolicy(headers, token, cookieName = WINDOW_TOKEN_COOKIE) {
+	return isWindowAuthorized(headers, token, cookieName) ? "anonymous" : "required";
+}
+//#endregion
 //#region src/index.ts
 /**
 * 宿主半侧（host half）—— 插件后端。
@@ -2521,6 +2672,14 @@ const inject = [
 const name = PLUGIN_ID;
 function apply(ctx) {
 	attachHost(ctx);
+	/**
+	* 桌宠窗口的能力令牌。
+	*
+	* 窗口页面由宿主 origin 提供，但 Electron 进程没有 DSH 浏览器的登录 Cookie，
+	* 因此窗口请求需要一条自己的凭据：装配期生成一次，Electron 主进程写成 HttpOnly
+	* Cookie，宿主按它放行（`anonymous`）。应用内设置页不带这枚令牌，继续走 DSH 鉴权。
+	*/
+	const windowToken = createWindowToken();
 	let helper;
 	let desktopOpen = false;
 	/** 当前环境能否真的开一个独立窗口（纯浏览器访问时为 false）。 */
@@ -2534,11 +2693,15 @@ function apply(ctx) {
 		if (!port || port <= 0) throw new Error("PET_WEB_PORT_UNAVAILABLE: web server is not listening yet");
 		const electronPath = resolveElectronPath() ?? await ensureElectronDownload();
 		if (!electronPath) throw new Error("PET_DESKTOP_UNAVAILABLE: no usable Electron runtime");
+		const cookieName = windowTokenCookie(port);
 		const process_ = new HelperProcess({
 			electronPath,
 			env: {
 				DSH_PET_LITE_ORIGIN: `http://127.0.0.1:${port}`,
-				DSH_PET_LITE_CONFIG_URL: `http://127.0.0.1:${port}${ROUTE_PREFIX}/catalog`
+				DSH_PET_LITE_CONFIG_URL: `http://127.0.0.1:${port}${ROUTE_PREFIX}/catalog`,
+				DSH_PET_LITE_WINDOW_URL: `http://127.0.0.1:${port}${ROUTE_PREFIX}${WINDOW_HTML_PATH}`,
+				DSH_PET_LITE_WINDOW_TOKEN: windowToken,
+				DSH_PET_LITE_WINDOW_COOKIE: cookieName
 			}
 		}, {
 			debug: (message) => ctx.logger?.debug?.(message),
@@ -2569,12 +2732,14 @@ function apply(ctx) {
 		},
 		get origin() {
 			return origin();
-		}
+		},
+		rendererDir: windowRendererDir()
 	};
 	ctx.effect(() => {
 		const dispose = ctx.webServer.register({
 			kind: "prefix",
 			path: ROUTE_PREFIX,
+			auth: (request) => windowAuthPolicy(request.headers, windowToken, windowTokenCookie(ctx.webServer.port)),
 			handler: async (req, res) => {
 				const url = new URL(req.url ?? "/", "http://127.0.0.1");
 				const route = matchRoute(req.method ?? "GET", url.pathname);

@@ -30,6 +30,29 @@ export const SETTINGS_PATH = '/settings'
 /** 预设 / Chat / Codex 三份清单。 */
 export const CATALOG_PATH = '/catalog'
 
+/**
+ * 桌宠窗口页面（宿主 origin 下加载）。
+ *
+ * 【为什么由宿主提供】窗口页面与业务路由必须同源：DSH 0.3 的 HTTP 入口先做
+ * Host / Origin 栅栏，`file://` 页面发出的 `Origin: null` 会被直接判 403；
+ * 同源页面既过栅栏，也自然带上窗口能力令牌的 Cookie（见 `WINDOW_TOKEN_COOKIE`）。
+ */
+export const WINDOW_HTML_PATH = '/window/'
+
+/**
+ * 桌宠窗口的渲染脚本。
+ *
+ * 页面里以 `./renderer.js` 引用；`WINDOW_HTML_PATH` 以 `/` 结尾，相对路径因此解析到
+ * 同一前缀下，不需要改渲染端的任何 URL。
+ */
+export const WINDOW_SCRIPT_PATH = '/window/renderer.js'
+
+/** 桌宠窗口能力令牌：Electron 主进程写入 Cookie，宿主据此放行窗口请求。 */
+export const WINDOW_TOKEN_COOKIE = 'dsh-pet-lite-token'
+
+/** 窗口能力令牌的请求头（诊断 / 测试用；浏览器窗口走 Cookie）。 */
+export const WINDOW_TOKEN_HEADER = 'x-dsh-pet-lite-token'
+
 /** 素材与配置代理（预设宠物直连远端、本地宠物读盘）。 */
 export const ASSET_PATH = '/asset'
 

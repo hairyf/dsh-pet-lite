@@ -8,7 +8,8 @@ import { ensureElectronDownload, hasGraphicalDisplay, HelperProcess, resolveElec
 import { matchRoute, notFound } from './host/routes'
 import { attachHost } from './host/session-stream'
 import { snapshot } from './host/store'
-import { PLUGIN_ID, ROUTE_PREFIX } from './shared/constants'
+import { createWindowToken, windowAuthPolicy, windowRendererDir, windowTokenCookie } from './host/window'
+import { PLUGIN_ID, ROUTE_PREFIX, WINDOW_HTML_PATH } from './shared/constants'
 
 /**
  * 宿主半侧（host half）—— 插件后端。
@@ -30,6 +31,14 @@ export function apply(ctx: Context): void {
   // 会话总线读取面：`on` 订阅事件、`get` 惰性取服务、归档集合判定。
   attachHost(ctx as never)
 
+  /**
+   * 桌宠窗口的能力令牌。
+   *
+   * 窗口页面由宿主 origin 提供，但 Electron 进程没有 DSH 浏览器的登录 Cookie，
+   * 因此窗口请求需要一条自己的凭据：装配期生成一次，Electron 主进程写成 HttpOnly
+   * Cookie，宿主按它放行（`anonymous`）。应用内设置页不带这枚令牌，继续走 DSH 鉴权。
+   */
+  const windowToken = createWindowToken()
   let helper: HelperProcess | undefined
   let desktopOpen = false
 
@@ -52,6 +61,7 @@ export function apply(ctx: Context): void {
     const electronPath = resolveElectronPath() ?? await ensureElectronDownload()
     if (!electronPath)
       throw new Error('PET_DESKTOP_UNAVAILABLE: no usable Electron runtime')
+    const cookieName = windowTokenCookie(port)
     const process_ = new HelperProcess(
       {
         electronPath,
@@ -59,6 +69,10 @@ export function apply(ctx: Context): void {
           // 与上游同一组注入：窗口从宿主拿成品配置，不自己解析磁盘。
           DSH_PET_LITE_ORIGIN: `http://127.0.0.1:${port}`,
           DSH_PET_LITE_CONFIG_URL: `http://127.0.0.1:${port}${ROUTE_PREFIX}/catalog`,
+          // 窗口页面与令牌必须同一来源：页面过 DSH 的 Host / Origin 栅栏，令牌过业务路由。
+          DSH_PET_LITE_WINDOW_URL: `http://127.0.0.1:${port}${ROUTE_PREFIX}${WINDOW_HTML_PATH}`,
+          DSH_PET_LITE_WINDOW_TOKEN: windowToken,
+          DSH_PET_LITE_WINDOW_COOKIE: cookieName,
         },
       },
       {
@@ -97,12 +111,17 @@ export function apply(ctx: Context): void {
     get origin() {
       return origin()
     },
+    rendererDir: windowRendererDir(),
   }
 
   ctx.effect(() => {
     const dispose = ctx.webServer.register({
       kind: 'prefix',
       path: ROUTE_PREFIX,
+      // 持有窗口令牌的请求由本插件校验（窗口进程没有 DSH 登录态）；其余请求照旧由宿主
+      // Cookie 鉴权，应用内设置页因此完全不受影响。
+      // Cookie 名带端口：桌面端与 `dsh web` 同时跑时两扇窗不会互相覆盖令牌。
+      auth: request => windowAuthPolicy(request.headers, windowToken, windowTokenCookie(ctx.webServer.port)),
       handler: async (req: IncomingMessage, res: ServerResponse) => {
         const url = new URL(req.url ?? '/', 'http://127.0.0.1')
         const route = matchRoute(req.method ?? 'GET', url.pathname)

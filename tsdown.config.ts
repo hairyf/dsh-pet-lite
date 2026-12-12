@@ -55,9 +55,9 @@ export default defineConfig([
   },
   // Electron 桌宠窗口的渲染端：独立 IIFE bundle。
   //
-  // 与 client half 的区别是根本性的：这个页面是 `file://` 加载的普通网页，**没有**
-  // `window.__ModuleLoader__`，因此必须把 react / react-dom / dsh-pet-component 全部打进
-  // 产物里，而不是当 external 留给宿主提供。
+  // 与 client half 的区别是根本性的：这个页面由宿主 origin 直接提供（同源加载的普通网页），
+  // **没有** `window.__ModuleLoader__`，因此必须把 react / react-dom / dsh-pet-component
+  // 全部打进产物里，而不是当 external 留给宿主提供。
   {
     entry: { renderer: 'src/renderer/index.tsx' },
     outDir: 'runtime/electron-helper/renderer',

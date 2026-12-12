@@ -49,9 +49,13 @@ const PET_BASE_WIDTH = 200
 const WINDOW_MARGIN = 48
 const BUBBLE_HEADROOM = 120
 
-/** 宿主 origin 与配置地址（由插件 host 半侧注入）。 */
+/** 宿主 origin、配置地址与窗口页面（由插件 host 半侧注入）。 */
 const ORIGIN = process.env.DSH_PET_LITE_ORIGIN || ''
 const CATALOG_URL = process.env.DSH_PET_LITE_CONFIG_URL || ''
+/** 窗口页面地址与能力令牌；缺省时回落到 file://（仅供假宿主脚本 / 本地调试）。 */
+const WINDOW_URL = process.env.DSH_PET_LITE_WINDOW_URL || ''
+const WINDOW_TOKEN = process.env.DSH_PET_LITE_WINDOW_TOKEN || ''
+const WINDOW_COOKIE = process.env.DSH_PET_LITE_WINDOW_COOKIE || ''
 
 /**
  * Linux 专用：X11 指针实时查询。
@@ -244,10 +248,9 @@ function createWindow() {
       nodeIntegration: false,
       sandbox: false,
       spellcheck: false,
-      // The page is loaded from file:// while all pet data comes from the DSH host
-      // on 127.0.0.1. Chromium otherwise blocks fetch() with "Failed to fetch" because
-      // loadFile has a null origin; this window only talks to the injected local origin.
-      webSecurity: false,
+      // 页面由宿主 origin 提供时与业务路由同源，同源策略保持开启。只有没有宿主页面路由的
+      // 假宿主（`scripts/verify-*.mjs`）才回落到 file://，那时才需要关掉它。
+      webSecurity: !WINDOW_URL,
     },
   })
 
@@ -288,11 +291,11 @@ function createWindow() {
     }, 400)
   })
 
-  loaded(created)
+  void loaded(created).catch(error => console.error('[window] failed to load pet window:', error))
 }
 
-/** 加载渲染端页面（本地文件 + 宿主地址 + 初始几何作为查询参数）。 */
-function loaded(target) {
+/** 加载渲染端页面（宿主 origin + 宿主地址 + 初始几何作为查询参数）。 */
+async function loaded(target) {
   // 渲染端不知道自己在屏幕哪里，也不知道工作区多大 —— 必须由主进程下发。
   // dsh-pet 也走同一条路（它把 workArea / areas / primaryIndex 塞进查询串）。
   // 否则渲染端只能猜，猜错的表现就是「一拖就跳左上角」或「只能在原地挪一小片」。
@@ -313,9 +316,45 @@ function loaded(target) {
     // 上方气泡画布（窗口顶部留白）：渲染端的窗口几何必须与这里同源。
     headroom: String(BUBBLE_HEADROOM),
   })
-  target.loadFile(path.join(__dirname, 'renderer', 'index.html'), {
-    query: Object.fromEntries(query),
-  })
+  if (!WINDOW_URL) {
+    target.loadFile(path.join(__dirname, 'renderer', 'index.html'), {
+      query: Object.fromEntries(query),
+    })
+    return
+  }
+  await installWindowCookie(target)
+  const url = new URL(WINDOW_URL)
+  for (const [key, value] of query)
+    url.searchParams.set(key, value)
+  await target.loadURL(url.href)
+}
+
+/**
+ * 把窗口能力令牌写成 HttpOnly Cookie。
+ *
+ * 窗口页面与业务路由同源，页面里的 `fetch` / `EventSource` 会自动带上它 —— 渲染端因此
+ * 不需要知道令牌，也不需要在 URL 里塞凭据。写失败只记日志：页面会以 401 明确报错，
+ * 而不是白屏或静默半工作。
+ */
+async function installWindowCookie(target) {
+  if (!WINDOW_TOKEN || !WINDOW_COOKIE)
+    return
+  const url = new URL(WINDOW_URL)
+  const prefix = url.pathname.split('/').filter(Boolean)[0]
+  try {
+    await target.webContents.session.cookies.set({
+      url: url.origin,
+      name: WINDOW_COOKIE,
+      value: WINDOW_TOKEN,
+      path: prefix ? `/${prefix}` : '/',
+      httpOnly: true,
+      sameSite: 'lax',
+      secure: url.protocol === 'https:',
+    })
+  }
+  catch (error) {
+    console.error('[window] failed to install pet window token cookie:', error)
+  }
 }
 
 // --- IPC ---------------------------------------------------------------

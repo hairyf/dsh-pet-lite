@@ -13,6 +13,8 @@ export interface ShellScaffold {
   baseUrl: string
   processLaunchUrl: string
   home: string
+  /** 已签名的宿主登录 Cookie（`name=value`），用于带凭据访问路由。 */
+  cookieHeader: string
   api: (path: string, init?: RequestInit) => Promise<Response>
   close: () => Promise<void>
 }
@@ -50,7 +52,11 @@ export async function launchShell(): Promise<ShellScaffold> {
     throw new Error('no dsh available — set DSH_E2E_DSH or put dsh on PATH')
 
   const home = mkdtempSync(join(tmpdir(), 'dsh-e2e-home-'))
-  const env = { ...process.env, DSH_HOME: home, CI: 'true' }
+  const env: NodeJS.ProcessEnv = { ...process.env, DSH_HOME: home, CI: 'true' }
+  // 桌面端会把当前 profile 注入到工具进程；不清掉的话，`--profile web`
+  // 之外还会命中桌面 profile，测试结果随本机安装状态漂移。
+  delete env.DSH_PROFILE
+  delete env.DSH_PROFILE_DIR
   await x('pnpm', ['run', 'build'], {
     timeout: 300_000,
     throwOnError: true,
@@ -128,6 +134,7 @@ export async function launchShell(): Promise<ShellScaffold> {
     baseUrl,
     processLaunchUrl,
     home,
+    cookieHeader: cookieHeader ?? '',
     api: async (path: string, init: RequestInit = {}) => fetch(
       new URL(path, baseUrl).href,
       {

@@ -10,6 +10,12 @@ interface BrowserDshSession {
   errors: () => string[]
 }
 
+export interface DshRouteResponse {
+  status: number
+  contentType: string
+  body: string
+}
+
 const sessions = new Map<string, BrowserDshSession>()
 
 /**
@@ -71,6 +77,30 @@ export const getDshErrors: BrowserCommand<[], string[]> = async (context) => {
   if (!session?.page)
     return []
   return session.errors()
+}
+
+/**
+ * 带 / 不带宿主登录凭据请求一条路由（Node 侧发起，不受浏览器 CORS 影响）。
+ *
+ * 桌宠窗口与业务路由的鉴权边界是「有没有凭据」，因此测试必须能精确控制这一个变量。
+ */
+export const fetchDsh: BrowserCommand<[path: string, authenticated?: boolean], DshRouteResponse> = async (context, path, authenticated = true) => {
+  const session = sessions.get(context.sessionId)
+  if (!session)
+    throw new Error('DSH shell must be launched before requesting routes')
+
+  const headers = authenticated && session.scaffold.cookieHeader
+    ? { cookie: session.scaffold.cookieHeader }
+    : undefined
+  const response = await fetch(new URL(path, session.scaffold.baseUrl), {
+    headers,
+    signal: AbortSignal.timeout(30_000),
+  })
+  return {
+    status: response.status,
+    contentType: response.headers.get('content-type') ?? '',
+    body: await response.text(),
+  }
 }
 
 export const closeDsh: BrowserCommand<[], void> = async (context) => {
