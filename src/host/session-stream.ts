@@ -1,5 +1,5 @@
 import type { PetSessionPayload, SessionStreamSink } from '../shared/types'
-import type { PetSessionEvent, PetSessionPeer, ProjectionRegistryLike, TitleServiceLike } from './session-stream.types'
+import type { PetSessionEvent, PetSessionPeer, TitleServiceLike } from './session-stream.types'
 import {
   closeSessionBus,
   isSessionBusAttached,
@@ -27,7 +27,6 @@ const reducer = createPetSessionReducer(publish)
 
 /** 接入期解析出的宿主服务面（无消费者时清空，避免跨插件实例残留）。 */
 let titleService: TitleServiceLike | undefined
-let projections: ProjectionRegistryLike | undefined
 
 /** 当前插件 ctx（由 apply 注入；决定总线监听能否挂载）。 */
 let hostContext: HostLike | undefined
@@ -95,7 +94,6 @@ function attachSessionBus(): void {
     return
   // 惰性解析：apply 时服务未必就绪（装配顺序不保证），首个消费者接入时才读。
   titleService = ctx.get?.('sessionTitle') as TitleServiceLike | undefined
-  projections = ctx.get?.('sessionProjections') as ProjectionRegistryLike | undefined
   const disposers: Array<() => void> = []
   const bind = (event: string, handler: (...args: never[]) => void): void => {
     const dispose = ctx.on(event, handler)
@@ -135,7 +133,6 @@ function attachSessionBus(): void {
     for (const dispose of disposers)
       dispose()
     titleService = undefined
-    projections = undefined
   })
 }
 
@@ -152,15 +149,14 @@ function sessionIdOf(session: unknown, event: PetSessionEvent): string {
 /**
  * 从宿主 session 对象读取的最小身份字段（运行时形状在此解耦，字段缺失即 undefined）。
  *
- * `foldTitle` 只在**会话首次出现**时传入：`sessionTitle.get()` 内部是整份会话事件日志
- * O(N) 复制 + 扫描，跑在与流式转发同进程的发布路径上。若每次 `session/event`（含逐 token
- * 的 assistant/chunk）都调用，宿主每 token 都要付这份 CPU 与垃圾；后续标题变化由 reducer
- * 的 `session/title` 分支增量带入。
+ * `readTitle` 由调用方决定挂在哪些事件上：标题走 `sessionTitle.get()`（投影 handle，O(新事件)），
+ * 但仍是热路径上的一次额外调用，因此逐 token 的流式帧只在**首次出现**时读 ——
+ * 之后的变化由 reducer 的 `session/title` 分支增量带入。
  */
 function peerOf(
   session: unknown,
   event: PetSessionEvent,
-  foldTitle?: (session: unknown) => string | undefined,
+  readTitle?: (session: unknown) => string | undefined,
 ): PetSessionPeer {
   const s = session as {
     header?: { origin?: 'subagent', cwd?: string }
@@ -178,12 +174,12 @@ function peerOf(
   } | undefined
   const header = s?.header
   const summary = s?.summary
-  const foldedTitle = foldTitle?.(session)
+  const projectedTitle = readTitle?.(session)
   return {
     id: sessionIdOf(session, event),
     origin: summary?.origin ?? header?.origin,
-    title: summary?.title ?? s?.title ?? foldedTitle,
-    displayTitle: summary?.displayTitle ?? s?.displayTitle ?? foldedTitle,
+    title: summary?.title ?? s?.title ?? projectedTitle,
+    displayTitle: summary?.displayTitle ?? s?.displayTitle ?? projectedTitle,
     cwd: summary?.cwd ?? header?.cwd ?? s?.cwd,
     running: typeof summary?.running === 'boolean' ? summary.running : s?.running,
   }
@@ -201,20 +197,25 @@ function asPetEvent(event: unknown): PetSessionEvent {
   }
 }
 
-/** O(新事件) 读取当前标题：注册表按水位线增量推进每个单元的折叠。 */
-function projectedTitleOf(session: unknown): string | undefined {
-  if (projections === undefined)
-    projections = hostContext?.get?.('sessionProjections') as ProjectionRegistryLike | undefined
-  const title = projections?.stateOf?.(session, 'title')
-  return typeof title === 'string' && title ? title : undefined
-}
-
 /**
- * 会话首次出现时的标题：优先投影；投影不可用（未装配 session-projection 或 key 未注册）
- * 才退化为 `sessionTitle.get()` —— 后者是 O(整份会话日志) 的全量折叠，每个会话只允许一次。
+ * 当前标题：走 `sessionTitle` 服务的 `get()`。
+ *
+ * DSH 0.3.0 起，注册表级读 `sessionProjections.stateOf(session, key)` 已标 `@deprecated`，
+ * 官方迁移路径是「注册返回的 handle」—— `SessionTitleService` 内部持有 `title` 快照投影的
+ * handle，`get()` 就是 `handle.stateOf(session)`，按水位线增量折叠（O(新事件)），
+ * 不会每次重扫整份日志。这里只认这条公开读面，不再解析 `sessionProjections`。
+ *
+ * 标题只是展示兜底：某个单元在该会话上抛过时 `stateOf` 会抛出那次的值，
+ * 不能让它打断逐 token 的热路径。
  */
-function titleOnFirstSight(session: unknown): string | undefined {
-  return projectedTitleOf(session) ?? titleService?.get?.(session)?.title
+function projectedTitleOf(session: unknown): string | undefined {
+  try {
+    const title = titleService?.get?.(session)?.title
+    return typeof title === 'string' && title ? title : undefined
+  }
+  catch {
+    return undefined
+  }
 }
 
 function removeKnownSession(id: string): void {
@@ -238,16 +239,14 @@ function handleSessionEvent(session: unknown, event: unknown): void {
   const firstSight = !knownSessions.has(id)
   if (firstSight)
     knownSessions.add(id)
-  const peer = firstSight
-    ? peerOf(session, petEvent, titleOnFirstSight)
-    : peerOf(session, petEvent, projectedTitleOf)
+  const peer = peerOf(session, petEvent, projectedTitleOf)
   if (firstSight)
     reducer.create(peer)
   reducer.apply(peer, petEvent)
 }
 
 function handleSessionDisposed(session: unknown): void {
-  // remove 载荷只用 id：销毁路径不折叠标题，避免再付一次 O(日志) 成本。
+  // remove 载荷只用 id：销毁路径不需要标题。
   const peer = peerOf(session, { type: '', seq: 0, time: 0, data: {} })
   if (!peer.id)
     return
@@ -294,7 +293,7 @@ function handleAssistantStream(payload: unknown): void {
   // 已建档的热路径只传 id —— 逐 token 帧不得再走 peerOf（投影标题解析）。
   if (!knownSessions.has(id)) {
     knownSessions.add(id)
-    reducer.create(peerOf(session, FRAME_EVENT, titleOnFirstSight))
+    reducer.create(peerOf(session, FRAME_EVENT, projectedTitleOf))
   }
   reducer.chunk({ id }, chunk)
 }

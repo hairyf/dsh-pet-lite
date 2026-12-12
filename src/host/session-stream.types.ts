@@ -65,12 +65,12 @@ export interface PetSessionState {
   toolActivity?: PetToolActivity
 }
 
-/** 宿主 `sessionTitle` 服务的读取面（可选：未挂载时回退 id）。 */
+/**
+ * 宿主 `sessionTitle` 服务的读取面（可选：未挂载时回退 id）。
+ *
+ * DSH 0.3.0 起 `get()` 返回的是该服务持有的 `title` 快照投影 handle 的读数
+ * （按水位线增量折叠），取代已废弃的注册表级 `sessionProjections.stateOf(session, 'title')`。
+ */
 export interface TitleServiceLike {
   get?: (session: unknown) => { title?: string } | undefined
-}
-
-/** 会话投影注册表：`@deepseek-ai/dsh-session-title` 注册了 key='title' 的投影单元。 */
-export interface ProjectionRegistryLike {
-  stateOf?: (session: unknown, key: string) => unknown
 }

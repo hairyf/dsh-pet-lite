@@ -59,6 +59,7 @@ dsh plugin --profile web add dsh-pet-lite
 4. 点击穿透：窗口透明区域不挡鼠标，只有指针进到宠物身上才会响应。
 
 ## 📚 配置与限制
+- **宿主版本**：适配 DSH `>=0.3.0-alpha.1 <0.4.0`（`package.json` 的 `engines.dsh`）。
 - **GitHub 限流**：登记与更新检查走 GitHub API，匿名额度是 60 次/小时/IP；设 `GITHUB_TOKEN` 或 `GH_TOKEN` 可换 5000 次/小时。
 - **仓库登记**：只认 `raw.githubusercontent.com`，`kind` 必须为 `dsh`；只登记资源地址，不下载视频包。
 - **数据位置**：`$DSH_HOME/pet-lite/`，设置与已登记仓库都在这里。
