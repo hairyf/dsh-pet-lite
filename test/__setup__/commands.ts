@@ -2,7 +2,6 @@ import type { BrowserContext, Page } from 'playwright'
 import type { BrowserCommand } from 'vitest/node'
 import type { ShellScaffold } from './shell'
 import { launchShell, logs } from './shell'
-import { exchangeProcessLaunchToken } from './shell.utils'
 
 interface BrowserDshSession {
   scaffold: ShellScaffold
@@ -44,17 +43,10 @@ export const launchDsh: BrowserCommand<[], { baseUrl: string }> = async (context
   const scaffold = await launchShell()
   sessions.set(context.sessionId, { scaffold, errors: () => [] })
 
-  const exchange = await exchangeProcessLaunchToken(scaffold.baseUrl, scaffold.processLaunchUrl)
-  if (exchange) {
-    const browserContext = providerOf(context).contexts?.get(context.sessionId)
-    if (browserContext)
-      await browserContext.addCookies([exchange.cookie])
-  }
-
   return { baseUrl: scaffold.baseUrl }
 }
 
-export const openDshPage: BrowserCommand<[], { url: string }> = async (context) => {
+export const openDshPage: BrowserCommand<[], { url: string, status: number }> = async (context) => {
   const session = sessions.get(context.sessionId)
   if (!session)
     throw new Error('DSH shell must be launched before opening the page')
@@ -63,13 +55,16 @@ export const openDshPage: BrowserCommand<[], { url: string }> = async (context) 
   if (!browserContext)
     throw new Error('no Playwright browser context is attached to this session')
 
+  await browserContext.addCookies([session.scaffold.cookie])
   const page = await browserContext.newPage()
   const consoleTripwire = logs(page)
 
-  await page.goto(session.scaffold.baseUrl, { waitUntil: 'load' })
+  const response = await page.goto(session.scaffold.baseUrl, { waitUntil: 'load' })
+  if (!response)
+    throw new Error('DSH shell navigation returned no response')
   session.page = page
   session.errors = consoleTripwire.errors
-  return { url: page.url() }
+  return { url: page.url(), status: response.status() }
 }
 
 export const getDshErrors: BrowserCommand<[], string[]> = async (context) => {
@@ -89,13 +84,7 @@ export const fetchDsh: BrowserCommand<[path: string, authenticated?: boolean], D
   if (!session)
     throw new Error('DSH shell must be launched before requesting routes')
 
-  const headers = authenticated && session.scaffold.cookieHeader
-    ? { cookie: session.scaffold.cookieHeader }
-    : undefined
-  const response = await fetch(new URL(path, session.scaffold.baseUrl), {
-    headers,
-    signal: AbortSignal.timeout(30_000),
-  })
+  const response = await session.scaffold.api(path, authenticated)
   return {
     status: response.status,
     contentType: response.headers.get('content-type') ?? '',

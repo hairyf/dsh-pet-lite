@@ -5,18 +5,18 @@ declare module 'vitest/browser' {
   interface BrowserCommands {
     launchDsh: () => Promise<{ baseUrl: string }>
     fetchDsh: (path: string, authenticated?: boolean) => Promise<{ status: number, contentType: string, body: string }>
-    openDshPage: () => Promise<{ url: string }>
+    openDshPage: () => Promise<{ url: string, status: number }>
     getDshErrors: () => Promise<string[]>
     closeDsh: () => Promise<void>
   }
 }
 
 describe('dSH shell browser mode smoke test', () => {
-  let openedUrl = ''
+  let shell: Awaited<ReturnType<typeof commands.openDshPage>>
 
   beforeAll(async () => {
     await commands.launchDsh()
-    openedUrl = (await commands.openDshPage()).url
+    shell = await commands.openDshPage()
   })
 
   afterAll(async () => {
@@ -24,7 +24,8 @@ describe('dSH shell browser mode smoke test', () => {
   })
 
   it('opens the authenticated DSH shell in Chromium', async () => {
-    const url = new URL(openedUrl)
+    expect(shell.status).toBe(200)
+    const url = new URL(shell.url)
     expect(url.protocol).toMatch(/^https?:$/u)
     expect(url.pathname).toBe('/')
     expect(await commands.getDshErrors()).toEqual([])
