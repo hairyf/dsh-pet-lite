@@ -5,7 +5,7 @@ minimumReleaseAgeExclude:
   - tsx@4.22.2
   - dsh-h3@0.2.2 || 0.3.0
   - bumpp@12.0.0
-  - dsh-taiwind@0.3.8 || 0.4.0
+  - dsh-taiwind@0.3.8 || 0.4.0 || 0.4.1
   - '@deepseek-ai/cordis-plugin-group@1.2.0-alpha.4'
   - '@deepseek-ai/cordis-plugin-include@1.2.0-alpha.4'
   - '@deepseek-ai/cordis-plugin-loader@1.2.0-alpha.4'
@@ -187,5 +187,5 @@ catalogs:
     '@types/node': ^26.1.1
   utils:
     dsh-h3: ^0.3.0
-    dsh-taiwind: ^0.4.0
+    dsh-taiwind: ^0.4.1
     h3: ^2.0.8

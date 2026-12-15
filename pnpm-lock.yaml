@@ -215,8 +215,8 @@ catalogs:
       specifier: ^0.3.0
       version: 0.3.0
     dsh-taiwind:
-      specifier: ^0.4.0
-      version: 0.4.0
+      specifier: ^0.4.1
+      version: 0.4.1
     h3:
       specifier: ^2.0.8
       version: 2.0.8
@@ -239,7 +239,7 @@ importers:
         version: 0.2.5(change-case@5.4.4)(react@19.3.1)
       dsh-taiwind:
         specifier: catalog:utils
-        version: 0.4.0
+        version: 0.4.1
       dsh-tauri:
         specifier: 'catalog:'
         version: 0.6.7
@@ -2592,8 +2592,8 @@ packages:
     peerDependencies:
       react: ^19.0.0
 
-  dsh-taiwind@0.4.0:
-    resolution: {integrity: sha512-cDbOGyAo4IRsJNAcWDbIVcjjucGAMaBQKUidmos/gcDBQyvpJCzh3VU8OZVhC7ZPcoUV801buE2XWLNC7sG0ag==}
+  dsh-taiwind@0.4.1:
+    resolution: {integrity: sha512-CgKnUY2SWPQltOYxdunOaIPERx8362NOqMdRVhQoGEpFS9dHYVGseuZxDCVXpbdHNxQk0ddflYDfBcal12gzjA==}
     engines: {dsh: '>=0.3.0-alpha.1 <0.4.0', node: '>=22.18.0'}
 
   dsh-tauri-ui@0.6.7:
@@ -6134,7 +6134,7 @@ snapshots:
       - sortablejs
       - universal-cookie
 
-  dsh-taiwind@0.4.0:
+  dsh-taiwind@0.4.1:
     dependencies:
       '@tailwindcss/oxide': 4.3.3
       postcss: 8.5.20
