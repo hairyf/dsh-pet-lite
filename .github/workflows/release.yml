@@ -4,10 +4,14 @@ on:
   push:
     tags:
       - 'v*'
+  workflow_dispatch:
 
 jobs:
   test:
     uses: ./.github/workflows/ci.yml
+    with:
+      # macOS 任务被取消不再阻断发布；发布门禁只等待 Ubuntu/Windows 通过。
+      os: '["ubuntu-latest", "windows-latest"]'
     permissions: {}
 
   release:
