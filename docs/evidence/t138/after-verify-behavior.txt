@@ -1,0 +1,39 @@
+ok   初始动作是 idle（实际 idle）
+ok   初始没有气泡（实际 0）
+ok   100% 档位下宠物宽 200（实际 200）
+ok   启动时宠物整只贴在右下角（ok）
+ok   thinking 时出现 1 条气泡（实际 1）
+ok   气泡完整落在窗口内（不被裁掉，实际 true）
+ok   气泡标题取自会话（实际「会话标题思考 · 正在分析代码」）
+ok   thinking 时动作是 thinking（实际 thinking）
+ok   working 原地更新不新增气泡（实际 1）
+ok   气泡正文跟着工具变化（实际「新会话Pwsh · pnpm test」）
+ok   working 时动作是 working（实际 working）
+ok   success 时出现气泡（实际 1）
+ok   终态气泡也在窗口内（实际 true）
+ok   success 气泡带成功语义色（实际「dsh-pet__bubble dsh-pet__bubble--front dsh-pet__bubble--success」）
+ok   error 时出现气泡（实际 1）
+ok   error 气泡带危险语义色（实际「dsh-pet__bubble dsh-pet__bubble--front dsh-pet__bubble--danger」）
+ok   没有 workStatus 但 running 时仍有气泡（实际 1）
+ok   粗粒度状态推到 running 档（实际 running）
+ok   中止后先给出「已完成」或已收起（实际「新会话已完成」）
+ok   中止后气泡最终全部收起（实际 0）
+ok   中止后动作回落 idle（实际 idle）
+ok   remove 前有一条气泡
+ok   remove 帧收起气泡（实际 0）
+ok   remove 帧后动作回落 idle（实际 idle）
+ok   150% 档位下宠物宽 300（实际 300）
+ok   窗口宽度不小于原来的下限（420 → 420）
+ok   窗口高度跟着变大（329 → 445）
+ok   放大到 150% 后宠物仍在工作区内（ok）
+ok   50% 档位下宠物宽 100（实际 100）
+ok   窗口宽度保留下限 420（实际 420）
+ok   缩小到 50% 后宠物仍在工作区内（ok）
+ok   抛射关闭时能完成一次拖拽（松手后位移 0px）
+ok   抛射关闭时松手不飞行（松手后位移 0px，只允许舍入抖动）
+ok   抛射开启时松手会飞行（关闭 0px / 开启 3431px）
+ok   单击宠物不唤起宿主（实际 0 次）
+ok   双击宠物唤起宿主一次（实际 1 次）
+ok   唤起目标是宿主下发的 open_url（实际「[show-main] dsh://open」）
+
+OK: bubbles, stop-to-idle, live size, throw switch, start corner and double-click all behave

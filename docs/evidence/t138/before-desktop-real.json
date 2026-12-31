@@ -1,0 +1,36 @@
+{
+  "label": "before",
+  "dshVersion": "0.3.0-rc.4",
+  "initialStatus": 200,
+  "initialDesktopSupported": true,
+  "enableStatus": 200,
+  "enableBody": {
+    "active_pet": "maid-deepseek-whale",
+    "enabled": true,
+    "pet_size": 100,
+    "throw_enabled": false,
+    "visible": true,
+    "desktop_supported": true,
+    "desktop_open": true,
+    "open_url": "dsh://open"
+  },
+  "openedStatus": {
+    "active_pet": "maid-deepseek-whale",
+    "enabled": true,
+    "pet_size": 100,
+    "throw_enabled": false,
+    "visible": true,
+    "desktop_supported": true,
+    "desktop_open": true,
+    "open_url": "dsh://open"
+  },
+  "electronProcesses": {
+    "before": 35,
+    "opened": 39,
+    "closed": 36
+  },
+  "disableStatus": 200,
+  "disableDesktopOpen": false,
+  "closedDesktopOpen": false,
+  "failures": []
+}

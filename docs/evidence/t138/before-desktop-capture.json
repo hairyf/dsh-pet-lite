@@ -1,0 +1,22 @@
+{
+  "label": "before",
+  "dshVersion": "0.3.0-rc.4",
+  "hasPet": true,
+  "error": "",
+  "pet": {
+    "x": 100,
+    "y": 180,
+    "width": 220,
+    "height": 123.75
+  },
+  "hitbox": {
+    "x": 168.75,
+    "y": 197.171875,
+    "width": 82.5,
+    "height": 97.96875
+  },
+  "inner": {
+    "w": 420,
+    "h": 352
+  }
+}
