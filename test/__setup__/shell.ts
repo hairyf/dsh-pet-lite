@@ -7,6 +7,7 @@ import process from 'node:process'
 import { createInterface } from 'node:readline'
 import { fileURLToPath } from 'node:url'
 import { x } from 'tinyexec'
+import { hasUpstreamTypertZodBootFailure } from './dsh-errors'
 import { dshCommand, exchangeProcessLaunchToken, freePort, stop, trustedProcessLaunchUrl } from './shell.utils'
 
 export const HAS_DSH = dshCommand()
@@ -16,6 +17,7 @@ export interface ShellScaffold {
   cookie: BrowserSeedCookie
   home: string
   api: (path: string, authenticated: boolean) => Promise<Response>
+  hasUpstreamTypertZodFailure: () => boolean
   close: () => Promise<void>
 }
 
@@ -90,12 +92,14 @@ export async function launchShell(): Promise<ShellScaffold> {
 
   const launch = Promise.withResolvers<string>()
   const timeout = setTimeout(() => launch.reject(new Error('dsh boot timeout waiting for login URL')), 120_000)
+  const hostLines: string[] = []
   child.once('error', launch.reject)
   child.once('exit', code => launch.reject(new Error(`dsh exited before login (code=${code})`)))
   for (const input of [child.stdout, child.stderr]) {
     if (!input)
       continue
     createInterface({ input }).on('line', (line) => {
+      hostLines.push(line)
       const url = /^dsh web:\s+(https?:\/\/\S+)\s*$/u.exec(line)?.[1]
       if (url && trustedProcessLaunchUrl(baseUrl, url)?.searchParams.has('token'))
         launch.resolve(url)
@@ -121,6 +125,7 @@ export async function launchShell(): Promise<ShellScaffold> {
     baseUrl,
     cookie,
     home,
+    hasUpstreamTypertZodFailure: () => hasUpstreamTypertZodBootFailure(hostLines),
     api: async (path, authenticated) => {
       const url = new URL(path, baseUrl)
       if (url.origin !== baseUrl)

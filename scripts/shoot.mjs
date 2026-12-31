@@ -99,8 +99,22 @@ if (await overlay.count()) {
   console.log('shot 02-overlay')
 }
 
-// 2) 打开设置（此时才声明 settings.section）
-await page.locator('button[aria-label="设置"], button[aria-label="Settings"]').first().click({ timeout: 15_000 })
+// 2) 打开设置（此时才声明 settings.section）。
+//
+// DSH 0.4 起设置入口收进左下角账号菜单（`aria-label="账号菜单"`），不再有独立的
+// 设置按钮；先走账号菜单并顺手截图验证插件的「启用/关闭宠物」菜单注入，旧版仍兼容直点。
+const directSettings = page.locator('button[aria-label="设置"], button[aria-label="Settings"]').first()
+if (await directSettings.count()) {
+  await directSettings.click({ timeout: 15_000 })
+}
+else {
+  await page.locator('button[aria-label="账号菜单"], button[aria-label="Account menu"]').first().click({ timeout: 15_000 })
+  await page.waitForTimeout(700)
+  const menuItems = await page.locator('[role="menuitem"]').allTextContents()
+  console.log('ACCOUNT_MENU', JSON.stringify(menuItems.map(text => text.trim())))
+  await page.screenshot({ path: join(outDir, '02b-account-menu.png') })
+  await page.locator('[role="menuitem"]').filter({ hasText: /设置|Settings/ }).first().click({ timeout: 15_000 })
+}
 await page.waitForTimeout(3000)
 
 // 3) 进入「宠物」分区。
@@ -117,6 +131,16 @@ else {
   await dialog.getByText(/^宠物$|^Pets$/).first().click({ timeout: 15_000 })
 }
 await page.waitForTimeout(4500)
+// 预设缩略图来自 GitHub raw；网络慢时给它们留加载时间，避免前后对照因加载时序出现空缩略图。
+await page.waitForFunction(() => {
+  const images = [...document.querySelectorAll('[data-pet-page="1"] img')]
+  return images.length > 0 && images.every(image => image.naturalWidth > 0)
+}, { timeout: 20_000 }).catch(() => {})
+const pendingThumbs = await page.evaluate(() => [...document.querySelectorAll('[data-pet-page="1"] img')]
+  .filter(image => image.naturalWidth === 0)
+  .map(image => image.getAttribute('src')))
+if (pendingThumbs.length)
+  console.log('PENDING_THUMBS', JSON.stringify(pendingThumbs))
 await page.screenshot({ path: join(outDir, '03-pet-settings.png') })
 console.log('shot 03-pet-settings')
 

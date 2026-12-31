@@ -59,7 +59,7 @@ dsh plugin --profile web add dsh-pet-lite
 4. 点击穿透：窗口透明区域不挡鼠标，只有指针进到宠物身上才会响应。
 
 ## 📚 配置与限制
-- **宿主版本**：适配 DSH `>=0.4.0-rc.1 <0.5.0`（`package.json` 的 `engines.dsh`）。
+- **宿主版本**：适配 DSH `>=0.4.0-rc.1 <0.5.0`（`package.json` 的 `engines.dsh`）；0.4.0 起不再支持 DSH 0.3.x（仍使用 0.3.x 请留在 `dsh-pet-lite@0.3.4`）。
 - **GitHub 限流**：登记与更新检查走 GitHub API，匿名额度是 60 次/小时/IP；设 `GITHUB_TOKEN` 或 `GH_TOKEN` 可换 5000 次/小时。
 - **仓库登记**：只认 `raw.githubusercontent.com`，`kind` 必须为 `dsh`；只登记资源地址，不下载视频包。
 - **数据位置**：`$DSH_HOME/pet-lite/`，设置与已登记仓库都在这里。
@@ -74,6 +74,12 @@ pnpm run lint
 pnpm run typecheck
 pnpm run test
 pnpm run build
+```
+
+E2E 测试需要预装 `@deepseek-ai/dsh@0.4.0-rc.1` 与 Playwright Chromium。用 pnpm 11 全局安装 DSH 时建议关闭全局虚拟存储，避免其未声明的 `zod` 导入在宿主 `typert-loader` 中解析失败：
+```sh
+pnpm --config.enable-global-virtual-store=false install -g @deepseek-ai/dsh@0.4.0-rc.1
+pnpm exec playwright install chromium
 ```
 
 ## 📜️ 许可证

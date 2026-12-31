@@ -1,6 +1,6 @@
 import { playwright } from '@vitest/browser-playwright'
 import { defineConfig } from 'vitest/config'
-import { closeDsh, fetchDsh, getDshErrors, launchDsh, openDshPage } from './test/__setup__/commands'
+import { closeDsh, fetchDsh, getDshErrors, launchDsh, openDshPage, openPetSettings } from './test/__setup__/commands'
 
 export default defineConfig({
   test: {
@@ -17,12 +17,14 @@ export default defineConfig({
     browser: {
       enabled: true,
       headless: true,
-      provider: playwright(),
+      // 固定英文 locale，避免 E2E 结果随开发机系统语言漂移（CI 默认即英文）。
+      provider: playwright({ contextOptions: { locale: 'en-US' } }),
       instances: [{ browser: 'chromium' }],
       commands: {
         launchDsh,
         fetchDsh,
         openDshPage,
+        openPetSettings,
         getDshErrors,
         closeDsh,
       },

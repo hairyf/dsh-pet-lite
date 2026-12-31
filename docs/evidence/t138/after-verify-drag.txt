@@ -1,0 +1,4 @@
+drag to top-left: dx=-1679 dy=-873 (110 updates)
+drag to bottom-right: dx=1727 dy=897 (111 updates)
+
+OK: drag works across the screen in both directions

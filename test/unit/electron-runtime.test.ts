@@ -15,7 +15,7 @@ import {
 
 /**
  * Electron 路径解析优先级 —— 完全照搬 dsh-pet 的三级候选，外加本插件新增的宿主注入
- * （`DSH_ELECTRON_PATH` / `DSH_NODE`）。
+ * （`DSH_ELECTRON_PATH` / `DSH_NODE` / `DSH_NODE_EXECUTABLE`）。
  *
  * 测试必须屏蔽宿主机状态：开发机上可能真的装了 `~/.dsh/electron`，那会让「都不存在」
  * 这类断言变绿或变红都毫无意义。因此每个用例都清掉相关环境变量，并把 `DSH_HOME`
@@ -24,6 +24,7 @@ import {
 const ENV_KEYS = [
   'DSH_ELECTRON_PATH',
   'DSH_NODE',
+  'DSH_NODE_EXECUTABLE',
   'DSH_PET_ELECTRON_PATH',
   // 宿主形态开关：dsh-tauri 的内核进程带它，GUI 里的 helper 不带。用例必须显式控制，
   // 否则跑测试的那个进程是什么形态，断言就跟着变。
@@ -68,6 +69,7 @@ describe('resolveElectronPath', () => {
   it('ignores a host-injected path that does not exist', () => {
     process.env.DSH_ELECTRON_PATH = '/definitely/missing-host-electron'
     process.env.DSH_NODE = '/also/missing/host-node'
+    process.env.DSH_NODE_EXECUTABLE = '/also/missing/host-node-executable'
     expect(resolveElectronPath()).toBeUndefined()
   })
 
@@ -83,6 +85,13 @@ describe('resolveElectronPath', () => {
     process.env.DSH_NODE = process.execPath
     expect(resolveElectronPath()).toBe(process.execPath)
     expect(resolveElectronPath([process.execPath])).toBe(process.execPath)
+  })
+
+  /** DSH 0.4 的 shell-env 注入 `DSH_NODE_EXECUTABLE`，桌面端下同样指向 Electron。 */
+  it('accepts DSH_NODE_EXECUTABLE in node-mode hosts', () => {
+    process.env.ELECTRON_RUN_AS_NODE = '1'
+    process.env.DSH_NODE_EXECUTABLE = process.execPath
+    expect(resolveElectronPath()).toBe(process.execPath)
   })
 
   /** 反过来：GUI 里的 helper 再拉起自己才是真自举，必须继续排除。 */

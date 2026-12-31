@@ -24,7 +24,9 @@ import { randomBytes, timingSafeEqual } from "node:crypto";
 * 在其之上**前缀一条宿主注入**（在 dsh-pet 之后新增，不替换其它候选）：
 *
 *   0. `DSH_ELECTRON_PATH` — 宿主显式声明的 Electron 可执行文件；
-*      以及 `DSH_NODE` —— dsh-tauri 桌面端把「随包 Electron」的绝对路径放在这里
+*      以及 `DSH_NODE` —— dsh-tauri 桌面端把「随包 Electron」的绝对路径放在这里；
+*      DSH 0.4 起 shell-env 另外公开了 `DSH_NODE_EXECUTABLE`（运行 Harness 的可执行文件），
+*      桌面端下它同样指向 Electron，作为兼容候选接在同一优先级。
 *      （`service/workflow/launch.rs` 注入，见 `source/deepseek-harness-desktop`）。
 *
 * 【为什么宿主注入排最前却仍保留 dsh-pet 的全部兜底】宿主注入只是「我们确定这个能用」，
@@ -79,7 +81,8 @@ function packagedElectronHost() {
 * 宿主注入的 Electron 路径候选。
 *
 * `DSH_ELECTRON_PATH` 是本插件自己的显式约定；`DSH_NODE` 是 dsh-tauri 桌面端已有的注入
-* （它指向「随包 Electron」，桌面端用它以 `ELECTRON_RUN_AS_NODE=1` 跑 dsh 内核）。
+* （它指向「随包 Electron」，桌面端用它以 `ELECTRON_RUN_AS_NODE=1` 跑 dsh 内核）；
+* DSH 0.4 的 shell-env 公开了 `DSH_NODE_EXECUTABLE`，桌面端下是同一个 Electron 可执行文件。
 *
 * 【为什么排除「正在运行的自己」】若桌宠 helper 自己再拉起 helper，会把同一个二进制当成
 * 「可复用的宿主 Electron」递归使用 —— 它缺少 Node 模式的 wrapper，行为不可预期。
@@ -100,6 +103,7 @@ function hostInjectedCandidates() {
 	};
 	push(process.env.DSH_ELECTRON_PATH);
 	push(process.env.DSH_NODE);
+	push(process.env.DSH_NODE_EXECUTABLE);
 	return list;
 }
 /**
@@ -209,7 +213,7 @@ function helperRunIsStable(elapsedMs) {
 /**
 * 桌宠子进程的环境。
 *
-* 【必须摘掉 `ELECTRON_RUN_AS_NODE`】dsh-tauri 桌面端把 `DSH_NODE` 指向随包 Electron 时，
+* 【必须摘掉 `ELECTRON_RUN_AS_NODE`】dsh-tauri 桌面端把 `DSH_NODE` / `DSH_NODE_EXECUTABLE` 指向随包 Electron 时，
 * **同时**注入了 `ELECTRON_RUN_AS_NODE=1`（它要用那个二进制跑 dsh 内核）。这个变量会沿
 * `process.env` 继承到我们拉起的窗口 —— 于是 Electron 不进 Chromium、而是以 Node 模式
 * 执行 `main.js`：`require('electron')` 返回路径字符串，`app` 是 `undefined`，进程立刻
@@ -1849,8 +1853,10 @@ function attachSessionBus() {
 	bind("agent/status", handleAgentStatus);
 	bind("agent/assistant-stream", handleAssistantStream);
 	bind("workspace/session-stop", ((payload) => {
-		const id = String(payload?.sessionId ?? "");
-		if (id) removeKnownSession(id);
+		for (const raw of payload?.sessionIds ?? []) {
+			const id = String(raw ?? "");
+			if (id) removeKnownSession(id);
+		}
 	}));
 	const archiveTimer = setInterval(() => {
 		const archived = hostContext?.workspaceRegistry?.archivedSessionIds;
