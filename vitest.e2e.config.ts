@@ -1,6 +1,6 @@
 import { playwright } from '@vitest/browser-playwright'
 import { defineConfig } from 'vitest/config'
-import { closeDsh, fetchDsh, getDshErrors, launchDsh, openDshPage } from './test/__setup__/commands'
+import { closeDsh, fetchDsh, getDshErrors, launchDsh, openDshPage, openPetSettings } from './test/__setup__/commands'
 
 export default defineConfig({
   test: {
@@ -23,6 +23,7 @@ export default defineConfig({
         launchDsh,
         fetchDsh,
         openDshPage,
+        openPetSettings,
         getDshErrors,
         closeDsh,
       },

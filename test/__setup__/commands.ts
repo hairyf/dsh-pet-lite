@@ -15,6 +15,11 @@ export interface DshRouteResponse {
   body: string
 }
 
+export interface PetSettingsProbe {
+  accountMenuItems: string[]
+  hasPetPage: boolean
+}
+
 const sessions = new Map<string, BrowserDshSession>()
 
 /**
@@ -72,6 +77,62 @@ export const getDshErrors: BrowserCommand<[], string[]> = async (context) => {
   if (!session?.page)
     return []
   return session.errors()
+}
+
+/**
+ * 打开真实 DSH 的设置面板并进入「宠物」分区。
+ *
+ * DSH 0.4 把设置入口收进账号菜单；这里同时兼容旧的独立设置按钮。
+ * 验证 `settings.section` slot 确实由插件注册并挂载，而不是只测 HTTP 路由。
+ */
+export const openPetSettings: BrowserCommand<[], PetSettingsProbe> = async (context) => {
+  const session = sessions.get(context.sessionId)
+  if (!session?.page)
+    throw new Error('DSH shell must be opened before probing pet settings')
+  const page = session.page
+
+  for (let attempt = 0; attempt < 8; attempt++) {
+    const skip = page.getByRole('button', { name: /稍后配置|稍后|Skip|Later/ }).first()
+    if (await skip.count() && await skip.isVisible().catch(() => false)) {
+      await skip.click({ timeout: 5000 }).catch(() => {})
+      await page.waitForTimeout(800)
+      continue
+    }
+    const cont = page.getByRole('button', { name: /继续|Continue|知道了|Got it/ }).first()
+    if (await cont.count() && await cont.isVisible().catch(() => false)) {
+      await cont.click({ timeout: 5000 }).catch(() => {})
+      await page.waitForTimeout(800)
+      continue
+    }
+    if (await page.locator('div[aria-hidden="true"][class*="mask"]').count() === 0)
+      break
+    await page.keyboard.press('Escape')
+    await page.waitForTimeout(500)
+  }
+
+  const accountMenuItems: string[] = []
+  const direct = page.locator('button[aria-label="设置"], button[aria-label="Settings"]').first()
+  if (await direct.count()) {
+    await direct.click({ timeout: 15_000 })
+  }
+  else {
+    await page.locator('button[aria-label="账号菜单"], button[aria-label="Account menu"]').first().click({ timeout: 15_000 })
+    await page.waitForTimeout(700)
+    for (const text of await page.locator('[role="menuitem"]').allTextContents())
+      accountMenuItems.push(text.trim())
+    await page.locator('[role="menuitem"]').filter({ hasText: /设置|Settings/ }).first().click({ timeout: 15_000 })
+  }
+
+  const dialog = page.locator('[role="dialog"]').first()
+  const nav = dialog.getByRole('button', { name: /^宠物$|^Pets$/ }).first()
+  if (await nav.count())
+    await nav.click({ timeout: 15_000 })
+  else
+    await dialog.getByText(/^宠物$|^Pets$/).first().click({ timeout: 15_000 })
+
+  const panel = page.locator('[data-pet-page="1"]').first()
+  await panel.waitFor({ state: 'visible', timeout: 20_000 })
+  return { accountMenuItems, hasPetPage: true }
 }
 
 /**
