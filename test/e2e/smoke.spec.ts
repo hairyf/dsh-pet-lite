@@ -6,7 +6,7 @@ declare module 'vitest/browser' {
     launchDsh: () => Promise<{ baseUrl: string }>
     fetchDsh: (path: string, authenticated?: boolean) => Promise<{ status: number, contentType: string, body: string }>
     openDshPage: () => Promise<{ url: string, status: number }>
-    openPetSettings: () => Promise<{ accountMenuItems: string[], hasPetPage: boolean }>
+    openPetSettings: () => Promise<{ accountMenuItems: string[], petMenuText: string | null, hasPetPage: boolean }>
     getDshErrors: () => Promise<string[]>
     closeDsh: () => Promise<void>
   }
@@ -59,8 +59,9 @@ describe('dSH shell browser mode smoke test', () => {
   it('mounts the pet settings section and account-menu entry in real DSH', async () => {
     const probe = await commands.openPetSettings()
     expect(probe.hasPetPage).toBe(true)
-    if (probe.accountMenuItems.length > 0)
-      expect(probe.accountMenuItems.some(text => /宠物|Pet/.test(text))).toBe(true)
+    expect(probe.accountMenuItems.length).toBeGreaterThan(0)
+    expect(probe.petMenuText).toMatch(/^(?:启用宠物|关闭宠物|Enable pet|Close pet)$/u)
+    expect(probe.accountMenuItems).toContain(probe.petMenuText)
     expect(await commands.getDshErrors()).toEqual([])
   })
 })

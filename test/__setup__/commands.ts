@@ -1,6 +1,7 @@
 import type { BrowserContext, Page } from 'playwright'
 import type { BrowserCommand } from 'vitest/node'
 import type { ShellScaffold } from './shell'
+import { PET_MENU_ITEM_ATTRIBUTE } from '../../src/client/constants'
 import { launchShell, logs } from './shell'
 
 interface BrowserDshSession {
@@ -17,6 +18,7 @@ export interface DshRouteResponse {
 
 export interface PetSettingsProbe {
   accountMenuItems: string[]
+  petMenuText: string | null
   hasPetPage: boolean
 }
 
@@ -80,6 +82,48 @@ export const getDshErrors: BrowserCommand<[], string[]> = async (context) => {
 }
 
 /**
+ * 关闭首屏的预览说明与 API Key 配置向导，并等待菜单入口真正可交互。
+ *
+ * 英文界面按钮是「Continue」与「Configure later」；必须精确匹配，
+ * 避免误点「Save and continue」或漏掉首字母小写的 Configure later。
+ */
+async function dismissOnboarding(page: Page): Promise<void> {
+  const skip = page.getByRole('button', { name: /^(?:稍后配置|稍后|Configure later|Skip(?: for now)?|Later)$/iu }).first()
+  const cont = page.getByRole('button', { name: /^(?:继续|Continue|知道了|Got it)$/iu }).first()
+  const masks = page.locator('div[aria-hidden="true"][class*="mask"]')
+  const entry = page.locator('button[aria-label="账号菜单"], button[aria-label="Account menu"], button[aria-label="设置"], button[aria-label="Settings"]').first()
+  const deadline = Date.now() + 30_000
+  let clearSince: number | null = null
+  while (Date.now() < deadline) {
+    if (await skip.isVisible().catch(() => false)) {
+      await skip.click({ timeout: 5_000 }).catch(() => {})
+      clearSince = null
+      await page.waitForTimeout(150)
+      continue
+    }
+    if (await cont.isVisible().catch(() => false)) {
+      await cont.click({ timeout: 5_000 }).catch(() => {})
+      clearSince = null
+      await page.waitForTimeout(150)
+      continue
+    }
+    if (await masks.count() === 0 && await entry.isVisible().catch(() => false)) {
+      clearSince ??= Date.now()
+      if (Date.now() - clearSince >= 800)
+        return
+    }
+    else {
+      clearSince = null
+      if (await masks.count() > 0)
+        await page.keyboard.press('Escape').catch(() => {})
+    }
+    await page.waitForTimeout(150)
+  }
+  const buttons = await page.getByRole('button').allTextContents().catch(() => [])
+  throw new Error(`onboarding dialogs did not clear within 30s: ${JSON.stringify(buttons)}`)
+}
+
+/**
  * 打开真实 DSH 的设置面板并进入「宠物」分区。
  *
  * DSH 0.4 把设置入口收进账号菜单；这里同时兼容旧的独立设置按钮。
@@ -91,36 +135,38 @@ export const openPetSettings: BrowserCommand<[], PetSettingsProbe> = async (cont
     throw new Error('DSH shell must be opened before probing pet settings')
   const page = session.page
 
-  for (let attempt = 0; attempt < 8; attempt++) {
-    const skip = page.getByRole('button', { name: /稍后配置|稍后|Skip|Later/ }).first()
-    if (await skip.count() && await skip.isVisible().catch(() => false)) {
-      await skip.click({ timeout: 5000 }).catch(() => {})
-      await page.waitForTimeout(800)
-      continue
-    }
-    const cont = page.getByRole('button', { name: /继续|Continue|知道了|Got it/ }).first()
-    if (await cont.count() && await cont.isVisible().catch(() => false)) {
-      await cont.click({ timeout: 5000 }).catch(() => {})
-      await page.waitForTimeout(800)
-      continue
-    }
-    if (await page.locator('div[aria-hidden="true"][class*="mask"]').count() === 0)
-      break
-    await page.keyboard.press('Escape')
-    await page.waitForTimeout(500)
-  }
+  await dismissOnboarding(page)
 
   const accountMenuItems: string[] = []
+  let petMenuText: string | null = null
   const direct = page.locator('button[aria-label="设置"], button[aria-label="Settings"]').first()
   if (await direct.count()) {
     await direct.click({ timeout: 15_000 })
   }
   else {
     await page.locator('button[aria-label="账号菜单"], button[aria-label="Account menu"]').first().click({ timeout: 15_000 })
-    await page.waitForTimeout(700)
-    for (const text of await page.locator('[role="menuitem"]').allTextContents())
+    const menuItems = page.locator('[role="menuitem"]')
+    const settingsItem = menuItems.filter({ hasText: /设置|Settings/ }).first()
+    await settingsItem.waitFor({ state: 'visible', timeout: 15_000 })
+    const petItem = page.locator(`[role="menuitem"][${PET_MENU_ITEM_ATTRIBUTE}]`).first()
+    try {
+      await petItem.waitFor({ state: 'visible', timeout: 10_000 })
+    }
+    catch (error) {
+      const diagnostics = await page.evaluate(attr => ({
+        lang: document.documentElement.lang,
+        languages: [...navigator.languages],
+        items: [...document.querySelectorAll('[role="menuitem"]')].map(item => ({
+          text: item.textContent?.trim() ?? '',
+          pet: item.hasAttribute(attr),
+        })),
+      }), PET_MENU_ITEM_ATTRIBUTE)
+      throw new Error(`pet menu item was not injected into the account menu: ${JSON.stringify(diagnostics)}`, { cause: error })
+    }
+    petMenuText = (await petItem.textContent())?.trim() ?? null
+    for (const text of await menuItems.allTextContents())
       accountMenuItems.push(text.trim())
-    await page.locator('[role="menuitem"]').filter({ hasText: /设置|Settings/ }).first().click({ timeout: 15_000 })
+    await settingsItem.click({ timeout: 15_000 })
   }
 
   const dialog = page.locator('[role="dialog"]').first()
@@ -132,7 +178,7 @@ export const openPetSettings: BrowserCommand<[], PetSettingsProbe> = async (cont
 
   const panel = page.locator('[data-pet-page="1"]').first()
   await panel.waitFor({ state: 'visible', timeout: 20_000 })
-  return { accountMenuItems, hasPetPage: true }
+  return { accountMenuItems, petMenuText, hasPetPage: true }
 }
 
 /**

@@ -17,7 +17,8 @@ export default defineConfig({
     browser: {
       enabled: true,
       headless: true,
-      provider: playwright(),
+      // 固定英文 locale，避免 E2E 结果随开发机系统语言漂移（CI 默认即英文）。
+      provider: playwright({ contextOptions: { locale: 'en-US' } }),
       instances: [{ browser: 'chromium' }],
       commands: {
         launchDsh,
