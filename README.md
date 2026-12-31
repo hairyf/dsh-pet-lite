@@ -76,6 +76,12 @@ pnpm run test
 pnpm run build
 ```
 
+E2E 测试需要预装 `@deepseek-ai/dsh@0.4.0-rc.1` 与 Playwright Chromium。用 pnpm 11 全局安装 DSH 时建议关闭全局虚拟存储，避免其未声明的 `zod` 导入在宿主 `typert-loader` 中解析失败：
+```sh
+pnpm --config.enable-global-virtual-store=false install -g @deepseek-ai/dsh@0.4.0-rc.1
+pnpm exec playwright install chromium
+```
+
 ## 📜️ 许可证
 - [MIT](<LICENSE.md>)
 

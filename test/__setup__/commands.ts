@@ -2,6 +2,7 @@ import type { BrowserContext, Page } from 'playwright'
 import type { BrowserCommand } from 'vitest/node'
 import type { ShellScaffold } from './shell'
 import { PET_MENU_ITEM_ATTRIBUTE } from '../../src/client/constants'
+import { filterKnownUpstreamHostErrors } from './dsh-errors'
 import { launchShell, logs } from './shell'
 
 interface BrowserDshSession {
@@ -78,7 +79,10 @@ export const getDshErrors: BrowserCommand<[], string[]> = async (context) => {
   const session = sessions.get(context.sessionId)
   if (!session?.page)
     return []
-  return session.errors()
+  return filterKnownUpstreamHostErrors(
+    session.errors(),
+    session.scaffold.hasUpstreamTypertZodFailure(),
+  )
 }
 
 /**
