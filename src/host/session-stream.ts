@@ -106,10 +106,14 @@ function attachSessionBus(): void {
   bind('agent/status', handleAgentStatus as never)
   // 活体流式帧：流式增量只在这条 agent-scoped 通知上，是「思考 · …」的唯一来源。
   bind('agent/assistant-stream', handleAssistantStream as never)
-  bind('workspace/session-stop', ((payload: { sessionId?: unknown }) => {
-    const id = String(payload?.sessionId ?? '')
-    if (id)
-      removeKnownSession(id)
+  // DSH 0.4：`workspace/session-stop` 的请求从单个 `sessionId` 改为 `sessionIds` 列表
+  // （归档一个会话，或永久删除时一次携带全部成员）；逐个摘掉对应的桌宠气泡。
+  bind('workspace/session-stop', ((payload: { sessionIds?: readonly unknown[] }) => {
+    for (const raw of payload?.sessionIds ?? []) {
+      const id = String(raw ?? '')
+      if (id)
+        removeKnownSession(id)
+    }
   }) as never)
 
   // 归档集合变化：归档后的会话不再产生任何事件，只能在这里把气泡摘掉。
